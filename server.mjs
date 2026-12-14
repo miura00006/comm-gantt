@@ -37,7 +37,7 @@ let lastOverview = null;
 // セルの手動編集（台帳No・日付・店名など）。手動値を優先する。
 const LEDGER_FIELD_NAMES = [
   'ledgerNo', 'firstInAt', 'nyukouAt', 'orikomiAt', 'callback',
-  'storeName', 'counterpart', 'contentType', 'paperSize'
+  'officeName', 'storeName', 'counterpart', 'contentType', 'paperSize', 'creator'
 ];
 
 // 種類の手動ステータス（クリックで巡回）。メールの自動判定より優先する。
@@ -136,9 +136,11 @@ function manualRowToThread(m) {
     ledgerNo: m.ledgerNo || '',
     ledgerNos: [],
     callback: m.callback || '',
+    officeName: m.officeName || '',
     storeName: m.storeName || '',
     contentType: m.contentType || '',
     paperSize: m.paperSize || '',
+    creator: m.creator || '',
     firstInAt: Number(m.firstInAt) || 0,
     nyukouAt: Number(m.nyukouAt) || 0,
     orikomiAt: Number(m.orikomiAt) || 0,
@@ -517,10 +519,12 @@ async function handleApi(req, res, pathname) {
       nyukouAt: 0,
       orikomiAt: 0,
       callback: '',
+      officeName: '',
       storeName: '',
       counterpart: '',
       contentType: '',
-      paperSize: ''
+      paperSize: '',
+      creator: ''
     };
     manualRows.push(row);
     writeJson(MANUAL_ROWS_FILE, manualRows);

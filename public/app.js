@@ -114,7 +114,7 @@ function isTeamsVisible(t) {
 
 function matchHay(t, q) {
   const hay = [
-    t.ledgerNo, t.storeName, t.contentType, t.paperSize,
+    t.ledgerNo, t.officeName, t.storeName, t.contentType, t.paperSize, t.creator,
     t.counterpart, t.title, t.category, t.accountLabel, t.callback, t.chatName
   ].join(' ').toLowerCase();
   return hay.includes(q);
@@ -173,18 +173,13 @@ function render() {
       : all.length
         ? '過去7日分のメール・Teams案件はありません。それより古い分は表示しません。'
         : 'まだデータがありません。右上の「接続設定」からメール（IMAP）を接続してください。';
-    tbody.innerHTML = `<tr class="empty-row"><td colspan="12">${esc(msg)}</td></tr>`;
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="13">${esc(msg)}</td></tr>`;
     $('#footInfo').textContent = '—';
     return;
   }
 
   tbody.innerHTML = list.map((t) => {
     const isManual = t.source === 'manual';
-    const wait = !isManual && t.status === 'waiting';
-    const stateCls = isManual ? 'manual' : wait ? 'wait' : t.status === 'done' ? 'done' : 'replied';
-    const stateText = isManual ? '手動'
-      : wait ? `未返信 ${fmtDur((t.waitingHours || 0) * 3600e3)}`
-      : t.status === 'done' ? '完了' : '返信済み';
     const base = baseOf(t.category);
     const clickable = Boolean(CYCLES[base]) || (isManual && !t.category);
     const tag = t.category
@@ -203,13 +198,14 @@ function render() {
         ${cell('firstInAt', fmtMD(t.firstInAt), '', 'ダブルクリックで編集')}
         ${cell('nyukouAt', fmtMD(t.nyukouAt), '', 'ダブルクリックで編集')}
         ${cell('orikomiAt', fmtMD(t.orikomiAt), '', 'ダブルクリックで編集')}
-        ${cell('callback', t.callback || '', '', 'ダブルクリックで編集')}
+        ${cell('callback', t.callback || '', '', t.callback || 'ダブルクリックで編集')}
+        ${cell('officeName', t.officeName || '', 'l', t.officeName || 'ダブルクリックで編集')}
         ${cell('storeName', t.storeName, 'l', t.storeName)}
         ${cell('counterpart', t.counterpart, 'l', t.counterpart)}
         ${cell('contentType', t.contentType, 'l', t.contentType)}
         ${cell('paperSize', t.paperSize, 'l', t.paperSize)}
         <td>${tag}</td>
-        <td class="state ${stateCls}">${esc(stateText)}</td>
+        ${cell('creator', t.creator || '', 'l creator', t.creator || 'ダブルクリックで編集')}
         <td class="delcell"><button class="rowdel" data-id="${esc(t.id)}" title="この行を削除">×</button></td>
       </tr>`;
   }).join('');
