@@ -1,0 +1,15 @@
+{
+  "name": "comm-gantt",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Teams / Outlook の受信・返信をリアルタイムにガント表示するローカルダッシュボード",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@azure/msal-node": "^3.5.0",
+    "imapflow": "^2.12.2",
+    "iconv-lite": "^0.7.3"
+  }
+}

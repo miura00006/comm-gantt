@@ -1,0 +1,12 @@
+{
+  "port": 7010,
+  "teams": {
+    "clientId": "220a594d-5c4b-4fdd-9f01-1a0fefd08e00",
+    "tenant": "01708ee1-9a80-4655-b0e4-0802bb3090c0"
+  },
+  "imap": {
+    "host": "miura006.sakura.ne.jp",
+    "port": 993,
+    "user": "p-1@sakura-ad.com"
+  }
+}

@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>コミュニケーション・ガント（モック）</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    width: 1680px; height: 1050px; overflow: hidden;
+    background: #0b0e13; color: #e8ebf1;
+    font-family: "Segoe UI", "Yu Gothic UI", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app { display: flex; flex-direction: column; height: 1050px; padding: 0 20px 14px; }
+
+  /* header */
+  header {
+    height: 62px; flex: none; display: flex; align-items: center; justify-content: space-between;
+    margin: 0 -20px; padding: 0 20px;
+    border-bottom: 1px solid #1d2431;
+    background: linear-gradient(180deg, #10141b, #0c1016);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { font-size: 16px; margin: 0; font-weight: 700; letter-spacing: .02em; }
+  .brand .sub { font-size: 10.5px; color: #7d879b; margin-top: 1px; }
+  .live { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: #6ee7b7;
+          background: rgba(53,211,153,.08); border: 1px solid rgba(53,211,153,.3);
+          padding: 2px 8px; border-radius: 20px; margin-left: 6px; font-weight: 600; letter-spacing: .08em; }
+  .live i { width: 6px; height: 6px; border-radius: 50%; background: #35d399; animation: blink 1.6s infinite; }
+  @keyframes blink { 0%,100% { opacity: 1 } 50% { opacity: .3 } }
+  .synced { font-size: 10.5px; color: #7d879b; margin-left: 12px; }
+  .synced b { color: #b9c2d4; font-weight: 600; }
+
+  .filters { display: flex; align-items: center; gap: 7px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 10.5px; color: #aab3c5;
+    background: #151a23; border: 1px solid #242c3a; border-radius: 20px;
+    padding: 5px 10px; white-space: nowrap;
+  }
+  .chip .dot { width: 7px; height: 7px; border-radius: 50%; }
+  .teams-dot { background: #8b8ff5; }
+  .mail-dot { background: #4c9aff; }
+  .on-dot { background: #35d399; }
+  .chip.toggle { color: #c9d2e2; border-color: #2b3a33; background: rgba(53,211,153,.06); }
+  .chip.range { color: #c9d2e2; }
+  .searchbox {
+    width: 170px; font-size: 10.5px; color: #697386;
+    background: #10151d; border: 1px solid #242c3a; border-radius: 20px; padding: 5px 12px;
+  }
+
+  /* KPI */
+  .kpis { flex: none; display: flex; gap: 12px; margin: 13px 0; }
+  .kpi {
+    flex: 1; background: #121720; border: 1px solid #222a37; border-radius: 10px;
+    padding: 10px 15px; position: relative; overflow: hidden;
+  }
+  .kpi .lbl { font-size: 10.5px; color: #8b94a7; letter-spacing: .05em; }
+  .kpi .val { font-size: 24px; font-weight: 700; margin-top: 1px; line-height: 1.15; }
+  .kpi .val small { font-size: 11px; font-weight: 500; color: #8b94a7; margin-left: 4px; }
+  .kpi .sub { font-size: 10px; color: #7d879b; margin-top: 2px; }
+  .kpi.red { border-color: rgba(255,95,95,.32); }
+  .kpi.red::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: #ff5f5f; }
+  .kpi.red .val { color: #ff8b8b; }
+  .kpi.green .val { color: #6ee7b7; }
+
+  /* main */
+  main { flex: 1; display: flex; gap: 14px; min-height: 0; }
+  .panel { background: #12161e; border: 1px solid #222a37; border-radius: 12px; }
+
+  .gantt { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+  .ghead { flex: none; display: flex; height: 44px; border-bottom: 1px solid #222a37; }
+  .glabel {
+    width: 336px; flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 0 14px; font-size: 10px; color: #7d879b; letter-spacing: .1em;
+    border-right: 1px solid #222a37;
+  }
+  .glegend-mini { margin-left: auto; display: flex; gap: 4px; align-items: center; }
+  .glegend-mini span { width: 7px; height: 7px; border-radius: 2px; display: inline-block; }
+  .gtimeline { flex: 1; display: flex; position: relative; }
+  .gday {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    font-size: 10.5px; color: #7d879b; border-left: 1px solid rgba(255,255,255,.045);
+  }
+  .gday.today {
+    color: #e8ebf1; background: rgba(76,154,255,.06);
+    box-shadow: inset 0 2px 0 #4c9aff;
+  }
+  .nowlabel {
+    position: absolute; top: 5px; transform: translateX(-50%);
+    font-size: 9.5px; color: #ff9a9a; font-weight: 600; letter-spacing: .04em;
+    background: #1a1216; border: 1px solid rgba(255,95,95,.4); border-radius: 10px;
+    padding: 1px 6px; white-space: nowrap;
+  }
+
+  .row { display: flex; height: 90px; flex: none; border-bottom: 1px solid rgba(255,255,255,.045); }
+  .row.sel { background: linear-gradient(90deg, rgba(76,154,255,.10), rgba(76,154,255,0) 55%); box-shadow: inset 2px 0 0 #4c9aff; }
+  .rlabel {
+    width: 336px; flex: none; display: flex; align-items: center; gap: 9px;
+    padding: 0 12px; border-right: 1px solid rgba(255,255,255,.05);
+  }
+  .ico {
+    width: 26px; height: 26px; border-radius: 7px; flex: none;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11.5px; font-weight: 700;
+  }
+  .ico.teams { background: rgba(139,143,245,.16); color: #aeb1ff; border: 1px solid rgba(139,143,245,.4); }
+  .ico.mail { background: rgba(76,154,255,.14); color: #7fb7ff; border: 1px solid rgba(76,154,255,.32); }
+  .rmain { min-width: 0; flex: 1; }
+  .rtitle { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rsub { font-size: 10.5px; color: #7d879b; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badge { font-size: 9.5px; padding: 3px 8px; border-radius: 20px; flex: none; white-space: nowrap; font-weight: 600; }
+  .badge.wait { color: #ff9a9a; background: rgba(255,95,95,.09); border: 1px solid rgba(255,95,95,.35); }
+  .badge.done { color: #6ee7b7; background: rgba(53,211,153,.09); border: 1px solid rgba(53,211,153,.32); }
+  .badge.replied { color: #8ec2ff; background: rgba(76,154,255,.09); border: 1px solid rgba(76,154,255,.32); }
+
+  .track {
+    flex: 1; position: relative;
+    background-image: repeating-linear-gradient(90deg, rgba(255,255,255,.05) 0 1px, transparent 1px 12.5%);
+  }
+  .todaycol {
+    position: absolute; top: 0; bottom: 0; left: 75%; width: 12.5%;
+    background: rgba(76,154,255,.035);
+    border-left: 1px dashed rgba(76,154,255,.13); border-right: 1px dashed rgba(76,154,255,.13);
+  }
+  .nowline {
+    position: absolute; top: 0; bottom: 0; left: 81.58%; width: 1.5px;
+    background: linear-gradient(#ff6b6b, rgba(255,107,107,.15)); z-index: 2;
+  }
+  .bar { position: absolute; top: 39px; height: 14px; border-radius: 7px; z-index: 1; }
+  .bar.reply { background: rgba(76,154,255,.16); border: 1px solid rgba(76,154,255,.5); }
+  .bar.wait {
+    background: repeating-linear-gradient(135deg, rgba(255,95,95,.38) 0 5px, rgba(255,95,95,.10) 5px 10px);
+    border: 1px solid rgba(255,95,95,.6);
+    animation: pulse 2.6s infinite;
+  }
+  @keyframes pulse {
+    0%,100% { box-shadow: 0 0 6px rgba(255,95,95,.10); }
+    50% { box-shadow: 0 0 16px rgba(255,95,95,.30); }
+  }
+  .bar.done { background: rgba(53,211,153,.14); border: 1px solid rgba(53,211,153,.45); }
+  .cap {
+    position: absolute; top: 34px; width: 8px; height: 24px; border-radius: 3px;
+    background: #35d399; transform: translateX(-50%); z-index: 2;
+    box-shadow: 0 0 9px rgba(53,211,153,.45);
+  }
+  .blabel {
+    position: absolute; top: 17px; transform: translateX(-50%);
+    font-size: 9.5px; white-space: nowrap; z-index: 4; letter-spacing: .02em;
+  }
+  .blabel.reply { color: #8ec2ff; }
+  .blabel.done { color: #6ee7b7; }
+  .blabel.wait { color: #ff9a9a; font-weight: 600; }
+  .mk { position: absolute; top: 40px; transform: translateX(-50%); z-index: 3; }
+  .mk.in { width: 11px; height: 11px; border-radius: 50%; background: #0e131b; border: 2px solid #93a1b8; }
+  .mk.out {
+    width: 0; height: 0; top: 42px;
+    border-left: 8px solid #7fb7ff; border-top: 5px solid transparent; border-bottom: 5px solid transparent;
+    filter: drop-shadow(0 0 3px rgba(76,154,255,.5));
+  }
+
+  .summary-row {
+    flex: none; height: 42px; display: flex; align-items: center; gap: 9px;
+    padding: 0 14px; background: #0f131b; border-top: 1px solid #222a37;
+    color: #6f7a8d; font-size: 10.5px; border-radius: 0 0 12px 12px; margin-top: auto;
+  }
+  .summary-row .ghost { width: 8px; height: 8px; border-radius: 2px; border: 1px dashed #465064; }
+
+  /* detail */
+  .detail { width: 372px; flex: none; padding: 15px 15px 13px; display: flex; flex-direction: column; overflow: hidden; }
+  .dhead { display: flex; gap: 10px; align-items: center; flex: none; }
+  .avatar {
+    width: 40px; height: 40px; border-radius: 50%; flex: none;
+    background: linear-gradient(135deg, #5b5fc7, #8b8ff5); color: #fff;
+    display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700;
+  }
+  .dname { font-size: 14px; font-weight: 700; }
+  .dsub { font-size: 10px; color: #8b94a7; margin-top: 2px; }
+  .srcchip {
+    font-size: 9px; font-weight: 700; letter-spacing: .06em; padding: 2px 7px; border-radius: 4px;
+    background: rgba(139,143,245,.14); color: #aeb1ff; border: 1px solid rgba(139,143,245,.35); margin-left: auto;
+  }
+  .status-strip {
+    flex: none; margin: 12px 0 10px; padding: 9px 12px; border-radius: 8px;
+    background: rgba(255,95,95,.08); border: 1px solid rgba(255,95,95,.32);
+    color: #ff9a9a; font-size: 11.5px; display: flex; justify-content: space-between; align-items: center;
+  }
+  .status-strip b { font-size: 12.5px; }
+  .status-strip span { color: #c98e8e; font-size: 10px; }
+  .msgs { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 7px; padding: 2px 2px 0; }
+  .msg { max-width: 90%; padding: 7px 10px 8px; border-radius: 10px; font-size: 11px; line-height: 1.55; }
+  .msg .t { font-size: 9px; color: #8b94a7; margin-bottom: 2px; }
+  .msg.in { background: #1a202c; border: 1px solid #262f3f; align-self: flex-start; border-top-left-radius: 4px; }
+  .msg.out { background: rgba(76,154,255,.11); border: 1px solid rgba(76,154,255,.3); align-self: flex-end; border-top-right-radius: 4px; }
+  .thumb {
+    margin-top: 6px; width: 168px; height: 46px; border-radius: 5px;
+    background: linear-gradient(180deg, #e6eaf1, #c9d2df); color: #3b4354;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 9px; letter-spacing: .05em; opacity: .92;
+  }
+  .actions { flex: none; display: flex; gap: 8px; margin-top: 11px; }
+  .btn { flex: 1; border-radius: 8px; padding: 9px 10px; font-size: 11.5px; font-weight: 600; cursor: default; text-align: center; }
+  .btn.primary { background: #2f6fdc; color: #fff; border: 1px solid #3f7fe8; }
+  .btn.ghost { background: transparent; color: #c7cfdd; border: 1px solid #2a3446; }
+  .note { flex: none; font-size: 9.5px; color: #6f7a8d; margin-top: 8px; line-height: 1.5; }
+
+  /* footer */
+  footer {
+    flex: none; height: 30px; display: flex; align-items: center; justify-content: space-between;
+    color: #6f7a8d; font-size: 10px; margin-top: 10px; padding: 0 4px;
+  }
+  .legend { display: flex; gap: 16px; align-items: center; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .sw { width: 16px; height: 8px; border-radius: 3px; display: inline-block; }
+  .sw.blue { background: rgba(76,154,255,.25); border: 1px solid rgba(76,154,255,.6); }
+  .sw.red { background: repeating-linear-gradient(135deg, rgba(255,95,95,.5) 0 3px, rgba(255,95,95,.15) 3px 6px); border: 1px solid rgba(255,95,95,.6); }
+  .sw.green { width: 6px; height: 14px; background: #35d399; border-radius: 2px; }
+  .sw.dot { width: 9px; height: 9px; border-radius: 50%; background: #0e131b; border: 2px solid #93a1b8; }
+  .sw.tri { width: 0; height: 0; border-left: 7px solid #7fb7ff; border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header>
+    <div class="brand">
+      <svg width="19" height="19" viewBox="0 0 24 24">
+        <rect x="3" y="4" width="12" height="4" rx="2" fill="#4c9aff"/>
+        <rect x="7" y="10" width="14" height="4" rx="2" fill="#8b8ff5"/>
+        <rect x="5" y="16" width="9" height="4" rx="2" fill="#35d399"/>
+      </svg>
+      <div>
+        <h1>コミュニケーション・ガント <span class="live"><i></i>LIVE</span></h1>
+        <div class="sub">Teams × Outlook（miura@ / p-1@）の受信・返信を自動で反映</div>
+      </div>
+      <div class="synced">最終同期 <b>12:41:05</b> ／ 取込 Teams 30秒・メール 60秒 ／ 画面更新 5秒</div>
+    </div>
+    <div class="filters">
+      <span class="chip"><i class="dot teams-dot"></i>Teams</span>
+      <span class="chip"><i class="dot mail-dot"></i>miura@sakura0006…</span>
+      <span class="chip"><i class="dot mail-dot"></i>p-1@sakura-ad.com</span>
+      <span class="chip toggle"><i class="dot on-dot"></i>配信メール除外 ON</span>
+      <span class="chip range">直近7日</span>
+      <span class="searchbox">検索…</span>
+    </div>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi red">
+      <div class="lbl">未返信（返信待ち）</div>
+      <div class="val">4<small>件</small></div>
+      <div class="sub">24時間超 2件 ／ 最長 26.9時間（葛琦さん）</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">本日の受信</div>
+      <div class="val">7<small>件</small></div>
+      <div class="sub">Teams 2 ／ メール 5（配信メール除く）</div>
+    </div>
+    <div class="kpi green">
+      <div class="lbl">本日の返信</div>
+      <div class="val">5<small>件</small></div>
+      <div class="sub">平均初回返信 1.4時間</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">除外した配信メール</div>
+      <div class="val">38<small>件</small></div>
+      <div class="sub">Yahoo!不動産・Yahoo!ショッピング等（直近7日）</div>
+    </div>
+  </section>
+
+  <main>
+    <section class="gantt panel">
+      <div class="ghead">
+        <div class="glabel">スレッド（相手・件名）
+          <span style="margin-left:auto; color:#5f6a7d; letter-spacing:.02em; font-size:9.5px;">8スレッド表示中</span>
+        </div>
+        <div class="gtimeline" id="gtimeline">
+          <div class="nowlabel" style="left:81.58%">12:41</div>
+        </div>
+      </div>
+      <div id="rows"></div>
+      <div class="summary-row">
+        <span class="ghost"></span>
+        Yahoo!不動産・Yahoo!ショッピング・スポーツナビ等の自動配信 38件は非表示中（右上のトグルで表示）
+      </div>
+    </section>
+
+    <aside class="detail panel">
+      <div class="dhead">
+        <div class="avatar">葛</div>
+        <div>
+          <div class="dname">葛琦 さん</div>
+          <div class="dsub">サクラセッケイ（外部）· 給料未払いの件</div>
+        </div>
+        <span class="srcchip">TEAMS</span>
+      </div>
+
+      <div class="status-strip">
+        <b>返信待ち 26.9時間</b>
+        <span>最終受信 12/12 9:48</span>
+      </div>
+
+      <div class="msgs">
+        <div class="msg out">
+          <div class="t">12/10 17:52 三浦</div>
+          こちらから送金しました。WeChatで葛さんにもおくります。
+          <div class="thumb">送金リスト（画像）</div>
+        </div>
+        <div class="msg in">
+          <div class="t">12/10 17:58 葛琦</div>
+          三浦さん、笑さんには1か月分の給料しか振り込んでいないので、未払いの2か月分（2,900元）の給料も振り込む必要があります。
+        </div>
+        <div class="msg in">
+          <div class="t">12/10 18:26 葛琦</div>
+          すみません、ご確認お願いします。
+        </div>
+        <div class="msg out">
+          <div class="t">12/10 20:26 三浦</div>
+          えーと、まだ大和からの送金がないので、2か月分はまだです。
+        </div>
+        <div class="msg in">
+          <div class="t">12/12 9:48 葛琦</div>
+          承知しました。笑さん2か月分の給料をまだ払っていない件についてですが、笑さんへもう伝えましたか？こちらから笑さんに伝える必要はありますか？あと、昨日振り込んだ16,450元には笑さんの2か月分の給料の2,900元も含まれています。
+        </div>
+      </div>
+
+      <div class="actions">
+        <div class="btn primary">Teamsで開く</div>
+        <div class="btn ghost">対応済みにする</div>
+      </div>
+      <div class="note">返信（Teams送信／送信トレイ）を検知すると、自動で「返信済み」に変わります。</div>
+    </aside>
+  </main>
+
+  <footer>
+    <div class="legend">
+      <span><i class="sw dot"></i>受信</span>
+      <span><i class="sw tri"></i>返信</span>
+      <span><i class="sw blue"></i>受信→返信まで</span>
+      <span><i class="sw red"></i>返信待ち（滞留）</span>
+      <span><i class="sw green"></i>完了</span>
+    </div>
+    <div>データはこのPC内のみに保存 · Outlook／Teamsへの書き込みは行いません</div>
+  </footer>
+
+</div>
+
+<script>
+  const Y = 2026, M = 11; // 2026-12
+  const START = new Date(Y, M, 7, 0, 0, 0);
+  const END   = new Date(Y, M, 15, 0, 0, 0);
+  const NOW   = new Date(Y, M, 13, 12, 41, 0);
+  const d = (day, h, mi) => new Date(Y, M, day, h || 0, mi || 0);
+  const pct = (t) => (( (t === 'now' ? NOW : t) - START) / (END - START)) * 100;
+
+  const rows = [
+    {
+      src: 'teams', sel: true, badge: ['wait', '返信待ち 26.9h'],
+      title: '給料未払い・2か月分（笑さん）',
+      sub: '葛琦 さん · 三浦 ⇔ サクラセッケイ（外部）· 最終 12/12 9:48',
+      segs: [
+        { type: 'reply', from: d(10,17,58), to: d(10,20,26), label: '2.5hで返信' },
+        { type: 'wait',  from: d(12,9,48),  to: 'now',        label: '26.9h 未返信' }
+      ],
+      marks: [ ['out', d(10,17,52)], ['in', d(10,17,58)], ['in', d(10,18,26)], ['out', d(10,20,26)], ['in', d(12,9,48)] ]
+    },
+    {
+      src: 'teams', badge: ['wait', '返信待ち 18.6h'],
+      title: 'SAKURA DBS CO., LTD との会議',
+      sub: '日程・参加者調整 · 最終 12/12 18:02',
+      segs: [
+        { type: 'wait', from: d(12,18,2), to: 'now', label: '18.6h 未返信' }
+      ],
+      marks: [ ['in', d(12,16,30)], ['out', d(12,17,10)], ['in', d(12,18,2)] ]
+    },
+    {
+      src: 'mail', badge: ['wait', '返信待ち 4.5h'],
+      title: 'キコーナ豊岡 A1 修正版の確認',
+      sub: 'アーバンプロジェクト 小林 さん · 本日 8:10 着',
+      segs: [
+        { type: 'wait', from: d(13,8,10), to: 'now', label: '4.5h 未返信' }
+      ],
+      marks: [ ['in', d(13,8,10)] ]
+    },
+    {
+      src: 'mail', badge: ['wait', '返信待ち 2.6h'],
+      title: 'アンダーツリー 追加分の入稿',
+      sub: 'アーバンプロジェクト 池田 さん · 本日 10:02 着',
+      segs: [
+        { type: 'wait', from: d(13,10,2), to: 'now', label: '2.6h 未返信' }
+      ],
+      marks: [ ['in', d(13,10,2)] ]
+    },
+    {
+      src: 'mail', badge: ['replied', '返信済み'],
+      title: 'アンダーツリー 26120570',
+      sub: 'アーバンプロジェクト 池田 さん · 12/11 10:05 着 → 13:40 返信',
+      segs: [
+        { type: 'reply', from: d(11,10,5), to: d(11,13,40), label: '3.6hで返信' }
+      ],
+      marks: [ ['in', d(11,10,5)], ['out', d(11,13,40)] ]
+    },
+    {
+      src: 'mail', badge: ['done', '完了'],
+      title: 'キコーナ豊岡 A1 入稿（12/10納品）',
+      sub: 'アーバンプロジェクト 小林 さん · 12/10 11:20 着 → 15:05 返信',
+      segs: [
+        { type: 'done', from: d(10,11,20), to: d(10,15,5), label: '3.8hで返信・完了' }
+      ],
+      marks: [ ['in', d(10,11,20)], ['out', d(10,15,5)] ],
+      cap: d(10,15,5)
+    },
+    {
+      src: 'mail', badge: ['done', '完了'],
+      title: 'キコーナ豊岡 A1 見積・仕様確認',
+      sub: 'アーバンプロジェクト 小林 さん · 12/9 14:12 着 → 16:40 返信',
+      segs: [
+        { type: 'done', from: d(9,14,12), to: d(9,16,40), label: '2.5hで返信・完了' }
+      ],
+      marks: [ ['in', d(9,14,12)], ['out', d(9,16,40)] ],
+      cap: d(9,16,40)
+    },
+    {
+      src: 'mail', badge: ['replied', '返信済み'],
+      title: 'アンダーツリー 追加ポスターの相談',
+      sub: 'アーバンプロジェクト 池田 さん · 12/12 9:02 着 → 10:15 返信',
+      segs: [
+        { type: 'reply', from: d(12,9,2), to: d(12,10,15), label: '1.2hで返信' }
+      ],
+      marks: [ ['in', d(12,9,2)], ['out', d(12,10,15)] ]
+    }
+  ];
+
+  // timeline header
+  const gtl = document.getElementById('gtimeline');
+  const days = ['12/07（月）','12/08（火）','12/09（水）','12/10（木）','12/11（金）','12/12（土）','12/13（日）','12/14（月）'];
+  days.forEach((label, i) => {
+    const div = document.createElement('div');
+    div.className = 'gday' + (i === 6 ? ' today' : '');
+    div.textContent = label;
+    gtl.appendChild(div);
+  });
+
+  // rows
+  const rowsEl = document.getElementById('rows');
+  const icon = (src) => src === 'teams'
+    ? '<div class="ico teams">T</div>'
+    : '<div class="ico mail"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></div>';
+
+  rowsEl.innerHTML = rows.map((r) => {
+    const segs = r.segs.map((s) => {
+      const l = pct(s.from), rr = pct(s.to);
+      const w = rr - l;
+      return `<div class="bar ${s.type}" style="left:${l}%;width:${w}%"></div>
+              <div class="blabel ${s.type}" style="left:${l + w / 2}%">${s.label}</div>`;
+    }).join('');
+    const marks = (r.marks || []).map(([dir, t]) =>
+      `<div class="mk ${dir}" style="left:${pct(t)}%"></div>`).join('');
+    const cap = r.cap ? `<div class="cap" style="left:${pct(r.cap)}%"></div>` : '';
+    return `
+      <div class="row${r.sel ? ' sel' : ''}">
+        <div class="rlabel">
+          ${icon(r.src)}
+          <div class="rmain">
+            <div class="rtitle">${r.title}</div>
+            <div class="rsub">${r.sub}</div>
+          </div>
+          <span class="badge ${r.badge[0]}">${r.badge[1]}</span>
+        </div>
+        <div class="track">
+          <div class="todaycol"></div>
+          ${segs}${cap}${marks}
+          <div class="nowline"></div>
+        </div>
+      </div>`;
+  }).join('');
+</script>
+</body>
+</html>

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>制作台帳</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="bar">
+    <div class="ttl">制作台帳<span class="sub" id="syncInfo">最終同期 --:--:--</span></div>
+    <div class="tools">
+      <span class="conn" id="connInfo"></span>
+      <input id="search" type="search" placeholder="検索（台帳No・店名・内容）" autocomplete="off">
+      <button class="btn" id="btnSync">今すぐ同期</button>
+      <button class="btn" id="btnSettings">接続設定</button>
+    </div>
+  </header>
+
+  <div class="meta" id="metaLine">読み込み中…</div>
+
+  <div class="sheetwrap">
+    <table class="sheet">
+      <colgroup>
+        <col style="width:76px">
+        <col style="width:45px">
+        <col style="width:45px">
+        <col style="width:45px">
+        <col style="width:56px">
+        <col style="width:160px">
+        <col style="width:150px">
+        <col style="width:105px">
+        <col style="width:84px">
+        <col style="width:98px">
+        <col style="width:130px">
+      </colgroup>
+      <thead>
+        <tr>
+          <th class="l">台帳No</th>
+          <th>依頼日</th>
+          <th>入稿日</th>
+          <th>折込日</th>
+          <th>折返し</th>
+          <th class="l">拠点名</th>
+          <th class="l">営業担当</th>
+          <th class="l">制作内容</th>
+          <th class="l">サイズ</th>
+          <th>種類</th>
+          <th>状態</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+
+  <footer class="foot" id="footInfo">—</footer>
+
+</div>
+
+<div class="overlay" id="overlay" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mtitle">
+    <div class="mhead">
+      <h2 id="mtitle">接続設定</h2>
+      <button class="mclose" id="btnClose" aria-label="閉じる">×</button>
+    </div>
+    <div class="mbody">
+
+      <div class="section">
+        <h3><i class="statedot ng" id="imapDot"></i>メール（p-1@ さくらサーバー / IMAP）</h3>
+        <p class="hint">p-1@sakura-ad.com の受信箱と送信済みを直接読み取ります。パスワードはこのPCのWindows暗号化（DPAPI）で保存し、画面には表示しません。</p>
+        <div class="field"><label for="imapHost">サーバー</label><input id="imapHost" placeholder="miura006.sakura.ne.jp"></div>
+        <div class="field"><label for="imapPort">ポート</label><input id="imapPort" class="narrow" value="993"></div>
+        <div class="field"><label for="imapUser">メールアドレス</label><input id="imapUser" placeholder="p-1@sakura-ad.com" autocomplete="username"></div>
+        <div class="field"><label for="imapPass">パスワード</label><input id="imapPass" type="password" placeholder="保存済みの場合は空欄でOK" autocomplete="current-password"></div>
+        <div class="mrow">
+          <button class="mbtn" id="btnImapSave">接続して保存</button>
+          <span class="mstatus" id="imapMsg"></span>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3><i class="statedot ng" id="teamsDot"></i>Teams / Outlook（Microsoft 365）</h3>
+        <p class="hint">Microsoftアカウント（miura@ の M365）でサインインすると、Teamsのチャットと Outlook のメールを Graph API 経由で取得します。<b>読み取りのみ</b>で、送信や変更は行いません。</p>
+        <div id="teamsConnected" hidden>
+          <div class="auth-ok"><i class="statedot ok"></i><span id="teamsAccount"></span></div>
+          <div class="mrow"><span class="mstatus ok" id="teamsSyncMsg"></span></div>
+        </div>
+        <div id="teamsDisconnected">
+          <div class="mrow"><button class="mbtn" id="btnTeamsAuth">Microsoft にサインイン</button><span class="mstatus" id="teamsMsg"></span></div>
+          <p class="hint" style="margin-top:8px">ボタンを押すとブラウザーで Microsoft のサインイン画面が開きます。同じブラウザーでサインインして戻ってくると、自動的に接続されます。</p>
+          <div class="mstatus" id="authMsg" style="margin-top:10px"></div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

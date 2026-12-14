@@ -1,0 +1,4 @@
+node_modules/
+# 実メールデータ・IMAP設定/パスワード(DPAPI)・トークンなどはコミットしない
+data/
+*.log
