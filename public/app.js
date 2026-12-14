@@ -88,23 +88,34 @@ async function api(path, options) {
 /* ---------- rendering ---------- */
 
 // 本日（このPCのローカル日付）のメールかどうか
-function isToday(ts) {
-  if (!ts) return false;
-  const d = new Date(ts);
-  const n = new Date();
-  return d.getFullYear() === n.getFullYear()
-    && d.getMonth() === n.getMonth()
-    && d.getDate() === n.getDate();
+const PAST_WEEK_MS = 7 * 864e5;
+
+// 過去1週間（今から7日前まで）に動きがあったか
+function isPastWeek(ts) {
+  return Boolean(ts) && ts >= Date.now() - PAST_WEEK_MS;
 }
 
-function isTodayThread(t) {
-  return isToday(t.lastAt || t.firstInAt);
+function isRecentThread(t) {
+  return isPastWeek(t.lastAt || t.firstInAt);
+}
+
+function startOfToday() {
+  const n = new Date();
+  return new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
+}
+
+// Teams案件は「過去1週間に動いた」または「納品日（案件コードの日付）が今日以降」なら表示
+function isTeamsVisible(t) {
+  if (t.isBulk) return false;
+  if (isPastWeek(t.lastAt)) return true;
+  if (t.dueAt && t.dueAt >= startOfToday()) return true;
+  return false;
 }
 
 function matchHay(t, q) {
   const hay = [
     t.ledgerNo, t.storeName, t.contentType, t.paperSize,
-    t.counterpart, t.title, t.category, t.accountLabel, t.callback
+    t.counterpart, t.title, t.category, t.accountLabel, t.callback, t.chatName
   ].join(' ').toLowerCase();
   return hay.includes(q);
 }
@@ -116,8 +127,12 @@ function ledgerRows() {
   const list = data.threads.filter((t) => {
     // 手動で追加した行は日付に関係なくずっと表示
     if (t.source === 'manual') return !q || matchHay(t, q);
+    if (t.source === 'teams') {
+      if (!isTeamsVisible(t)) return false;
+      return !q || matchHay(t, q);
+    }
     if (t.source !== 'mail' || t.isBulk) return false;
-    if (!isTodayThread(t)) return false;
+    if (!isRecentThread(t)) return false;
     return !q || matchHay(t, q);
   });
   return list.sort((a, b) =>
@@ -128,8 +143,13 @@ function render() {
   if (!state.data) return;
   const data = state.data;
   const all = data.threads.filter((t) => t.source === 'mail' && !t.isBulk);
-  const today = all.filter(isTodayThread);
-  const waiting = today.filter((t) => t.status === 'waiting');
+  const recent = all.filter(isRecentThread);
+  const teamsVisible = data.threads.filter((t) => t.source === 'teams' && isTeamsVisible(t));
+  const teamsCount = teamsVisible.length;
+  const waiting = [
+    ...recent.filter((t) => t.status === 'waiting'),
+    ...teamsVisible.filter((t) => t.status === 'waiting')
+  ];
   const over24 = waiting.filter((t) => t.waitingHours >= 24).length;
 
   $('#syncInfo').textContent = `最終同期 ${fmtClock(data.sync?.lastSync)}`;
@@ -141,16 +161,17 @@ function render() {
   $('#connInfo').innerHTML = `${dot(imap.connected, 'p-1', imap.error)}${dot(graph.connected, 'Teams', graph.error)}`;
 
   $('#metaLine').innerHTML =
-    `本日 ${today.length}件（履歴 全 ${all.length}件） ・ <b>未返信 ${waiting.length}件</b>（24時間超 ${over24}件）` +
-    ` ・ 本日受信 ${data.stats?.todayIn ?? 0}件 ・ 本日返信 ${data.stats?.todayOut ?? 0}件`;
+    `過去7日 ${recent.length}件（履歴 全 ${all.length}件） ・ <b>未返信 ${waiting.length}件</b>（24時間超 ${over24}件）` +
+    ` ・ 本日受信 ${data.stats?.todayIn ?? 0}件 ・ 本日返信 ${data.stats?.todayOut ?? 0}件` +
+    (teamsCount ? ` ・ Teams ${teamsCount}件` : '');
 
   const list = ledgerRows();
   const tbody = $('#tbody');
   if (!list.length) {
     const msg = state.search.trim()
-      ? '本日のメールで該当する案件がありません。検索語を変えてみてください。'
+      ? '過去7日分のメール・Teams案件で該当する案件がありません。検索語を変えてみてください。'
       : all.length
-        ? '本日のメールはまだありません。過去のメールは表示しません（翌日以降に受信した分から表示されます）。'
+        ? '過去7日分のメール・Teams案件はありません。それより古い分は表示しません。'
         : 'まだデータがありません。右上の「接続設定」からメール（IMAP）を接続してください。';
     tbody.innerHTML = `<tr class="empty-row"><td colspan="12">${esc(msg)}</td></tr>`;
     $('#footInfo').textContent = '—';
@@ -172,7 +193,7 @@ function render() {
       : isManual
         ? `<span class="tag other click" data-id="${esc(t.id)}" title="クリックで「新規」から設定">＋種類</span>`
         : '';
-    const titleAttr = esc(t.title || '');
+    const titleAttr = esc(t.chatName ? `${t.title || ''}（${t.chatName}）` : (t.title || ''));
     const cell = (field, text, cls, tip) =>
       `<td class="${cls ? cls + ' ' : ''}edit" data-id="${esc(t.id)}" data-field="${field}"` +
       `${tip !== undefined ? ` title="${esc(tip)}"` : ''}>${esc(text)}</td>`;
@@ -194,8 +215,13 @@ function render() {
   }).join('');
 
   const manualCount = list.filter((t) => t.source === 'manual').length;
+  const listTeams = list.filter((t) => t.source === 'teams').length;
+  const extra = [
+    manualCount ? `手動 ${manualCount}件` : '',
+    listTeams ? `Teams ${listTeams}件` : ''
+  ].filter(Boolean).join('・');
   $('#footInfo').textContent =
-    `表示 ${list.length}件${manualCount ? `（うち手動 ${manualCount}件）` : ''} / 本日 ${today.length}件 ・ 自動更新：IMAP 60秒 / Outlook 90秒 ・ セルはダブルクリックで編集、右端の×で削除（このPC内のみ）`;
+    `表示 ${list.length}件${extra ? `（うち${extra}）` : ''} / 過去7日 ${recent.length}件 ・ 自動更新：IMAP 60秒 / Outlook 90秒 ・ セルはダブルクリックで編集、右端の×で削除（このPC内のみ）`;
 }
 
 /* ---------- data loading ---------- */
@@ -243,7 +269,7 @@ $('#tbody').addEventListener('click', async (ev) => {
     render();
     try {
       await api('/api/ledger-row-delete', { method: 'POST', body: { id } });
-      toast(isManual ? '行を削除しました' : '行を削除しました（同じ案件に新着メールが来ると再表示されます）');
+      toast(isManual ? '行を削除しました' : '行を削除しました（同じ案件に新着が来ると再表示されます）');
     } catch (e) {
       if (idx >= 0) state.data.threads.splice(idx, 0, t);
       render();
