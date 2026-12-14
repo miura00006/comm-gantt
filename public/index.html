@@ -14,6 +14,7 @@
     <div class="tools">
       <span class="conn" id="connInfo"></span>
       <input id="search" type="search" placeholder="検索（台帳No・店名・内容）" autocomplete="off">
+      <button class="btn" id="btnAddRow" title="メールとは別に、空の行を1行追加します">＋ 行追加</button>
       <button class="btn" id="btnSync">今すぐ同期</button>
       <button class="btn" id="btnSettings">接続設定</button>
     </div>
@@ -35,6 +36,7 @@
         <col style="width:84px">
         <col style="width:98px">
         <col style="width:130px">
+        <col style="width:30px">
       </colgroup>
       <thead>
         <tr>
@@ -49,6 +51,7 @@
           <th class="l">サイズ</th>
           <th>種類</th>
           <th>状態</th>
+          <th class="delth" aria-label="削除"></th>
         </tr>
       </thead>
       <tbody id="tbody"></tbody>

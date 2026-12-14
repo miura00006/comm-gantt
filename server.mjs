@@ -23,10 +23,14 @@ const IMAP_CONFIG_FILE = path.join(DATA_DIR, 'imap-config.json');
 const IMAP_SECRET_FILE = path.join(DATA_DIR, 'imap-secret.txt');
 const LEDGER_STATE_FILE = path.join(DATA_DIR, 'ledger-state.json');
 const LEDGER_FIELDS_FILE = path.join(DATA_DIR, 'ledger-fields.json');
+const MANUAL_ROWS_FILE = path.join(DATA_DIR, 'manual-rows.json');
+const HIDDEN_ROWS_FILE = path.join(DATA_DIR, 'hidden-rows.json');
 
 let doneFlags = readJson(DONE_FILE, {});
 let ledgerStates = readJson(LEDGER_STATE_FILE, {});
 let ledgerFieldOverrides = readJson(LEDGER_FIELDS_FILE, {});
+let manualRows = readJson(MANUAL_ROWS_FILE, []);
+let hiddenRows = readJson(HIDDEN_ROWS_FILE, {});
 let imapPassword = null;
 let lastOverview = null;
 
@@ -117,6 +121,45 @@ function startSchedules() {
 
 // ---------- 集計 ----------
 
+const isManualId = (id) => String(id || '').startsWith('manual:');
+
+// 手動で追加した行（メール由来ではない）を台帳スレッドと同じ形にする
+function manualRowToThread(m) {
+  return {
+    id: m.id,
+    source: 'manual',
+    account: 'manual',
+    accountLabel: '',
+    title: '',
+    counterpart: m.counterpart || '',
+    category: '',
+    ledgerNo: m.ledgerNo || '',
+    ledgerNos: [],
+    callback: m.callback || '',
+    storeName: m.storeName || '',
+    contentType: m.contentType || '',
+    paperSize: m.paperSize || '',
+    firstInAt: Number(m.firstInAt) || 0,
+    nyukouAt: Number(m.nyukouAt) || 0,
+    orikomiAt: Number(m.orikomiAt) || 0,
+    events: [],
+    lastAt: Number(m.createdAt) || 0,
+    lastInAt: 0,
+    lastOutAt: 0,
+    lastDir: '',
+    status: 'manual',
+    waitingHours: 0,
+    done: false,
+    isBulk: false,
+    totalIn: 0,
+    totalOut: 0,
+    unread: false,
+    chatId: '',
+    webLink: '',
+    members: []
+  };
+}
+
 function buildOverview() {
   const now = Date.now();
   const composed = composeThreads({
@@ -129,6 +172,23 @@ function buildOverview() {
 
   const imapStatus = imap.getStatus();
   const authState = teams.getAuthState();
+
+  // 削除した行：同じ案件に新しいメールが来るまで非表示（来たら再表示）
+  let hiddenChanged = false;
+  composed.threads = composed.threads.filter((t) => {
+    const h = hiddenRows[t.id];
+    if (h == null) return true;
+    if (t.lastAt > h) {
+      delete hiddenRows[t.id];
+      hiddenChanged = true;
+      return true;
+    }
+    return false;
+  });
+  if (hiddenChanged) writeJson(HIDDEN_ROWS_FILE, hiddenRows);
+
+  // 手動で追加した行（日付が変わってもずっと表示）
+  for (const m of manualRows) composed.threads.push(manualRowToThread(m));
 
   // セルの手動編集値を適用（手動優先。新着メールでも上書きしない）
   for (const t of composed.threads) {
@@ -406,7 +466,25 @@ async function handleApi(req, res, pathname) {
       const field = String(body.field || '');
       if (!id) return json(res, 400, { error: 'idが必要です' });
       if (!LEDGER_FIELD_NAMES.includes(field)) return json(res, 400, { error: '不正な項目です' });
-      if (body.value === '' || body.value == null) {
+      const isDateField = field === 'firstInAt' || field === 'nyukouAt' || field === 'orikomiAt';
+      const isEmpty = body.value === '' || body.value == null;
+
+      // 手動で追加した行は manual-rows.json の値を直接書き換える
+      if (isManualId(id)) {
+        const row = manualRows.find((m) => m.id === id);
+        if (!row) return json(res, 404, { error: '行が見つかりません' });
+        if (isDateField) {
+          const value = isEmpty ? 0 : Number(body.value);
+          if (!Number.isFinite(value) || value < 0) return json(res, 400, { error: '日付が不正です' });
+          row[field] = value;
+        } else {
+          row[field] = isEmpty ? '' : String(body.value).slice(0, 200);
+        }
+        writeJson(MANUAL_ROWS_FILE, manualRows);
+        return json(res, 200, { ok: true, id, field });
+      }
+
+      if (isEmpty) {
         const ov = ledgerFieldOverrides[id];
         if (ov) {
           delete ov[field];
@@ -414,7 +492,7 @@ async function handleApi(req, res, pathname) {
         }
       } else {
         let value;
-        if (field === 'firstInAt' || field === 'nyukouAt' || field === 'orikomiAt') {
+        if (isDateField) {
           value = Number(body.value);
           if (!Number.isFinite(value) || value < 0) return json(res, 400, { error: '日付が不正です' });
         } else {
@@ -424,6 +502,51 @@ async function handleApi(req, res, pathname) {
       }
       writeJson(LEDGER_FIELDS_FILE, ledgerFieldOverrides);
       return json(res, 200, { ok: true, id, field });
+    } catch (e) {
+      return json(res, 400, { error: String(e.message || e) });
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/ledger-row-add') {
+    const now = Date.now();
+    const row = {
+      id: `manual:${now}-${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: now,
+      ledgerNo: '',
+      firstInAt: 0,
+      nyukouAt: 0,
+      orikomiAt: 0,
+      callback: '',
+      storeName: '',
+      counterpart: '',
+      contentType: '',
+      paperSize: ''
+    };
+    manualRows.push(row);
+    writeJson(MANUAL_ROWS_FILE, manualRows);
+    return json(res, 200, { ok: true, id: row.id });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/ledger-row-delete') {
+    try {
+      const body = await readBody(req);
+      const id = String(body.id || '');
+      if (!id) return json(res, 400, { error: 'idが必要です' });
+      if (isManualId(id)) {
+        const i = manualRows.findIndex((m) => m.id === id);
+        if (i < 0) return json(res, 404, { error: '行が見つかりません' });
+        manualRows.splice(i, 1);
+        writeJson(MANUAL_ROWS_FILE, manualRows);
+        if (ledgerStates[id]) {
+          delete ledgerStates[id];
+          writeJson(LEDGER_STATE_FILE, ledgerStates);
+        }
+      } else {
+        // メール由来の行は、新しいメールが来るまで非表示にする
+        hiddenRows[id] = Date.now();
+        writeJson(HIDDEN_ROWS_FILE, hiddenRows);
+      }
+      return json(res, 200, { ok: true, id });
     } catch (e) {
       return json(res, 400, { error: String(e.message || e) });
     }

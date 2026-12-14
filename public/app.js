@@ -101,19 +101,24 @@ function isTodayThread(t) {
   return isToday(t.lastAt || t.firstInAt);
 }
 
+function matchHay(t, q) {
+  const hay = [
+    t.ledgerNo, t.storeName, t.contentType, t.paperSize,
+    t.counterpart, t.title, t.category, t.accountLabel, t.callback
+  ].join(' ').toLowerCase();
+  return hay.includes(q);
+}
+
 function ledgerRows() {
   const data = state.data;
   if (!data) return [];
   const q = state.search.trim().toLowerCase();
   const list = data.threads.filter((t) => {
+    // 手動で追加した行は日付に関係なくずっと表示
+    if (t.source === 'manual') return !q || matchHay(t, q);
     if (t.source !== 'mail' || t.isBulk) return false;
     if (!isTodayThread(t)) return false;
-    if (!q) return true;
-    const hay = [
-      t.ledgerNo, t.storeName, t.contentType, t.paperSize,
-      t.counterpart, t.title, t.category, t.accountLabel, t.callback
-    ].join(' ').toLowerCase();
-    return hay.includes(q);
+    return !q || matchHay(t, q);
   });
   return list.sort((a, b) =>
     (b.firstInAt || b.lastAt) - (a.firstInAt || a.lastAt) || b.lastAt - a.lastAt);
@@ -147,23 +152,26 @@ function render() {
       : all.length
         ? '本日のメールはまだありません。過去のメールは表示しません（翌日以降に受信した分から表示されます）。'
         : 'まだデータがありません。右上の「接続設定」からメール（IMAP）を接続してください。';
-    tbody.innerHTML = `<tr class="empty-row"><td colspan="11">${esc(msg)}</td></tr>`;
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="12">${esc(msg)}</td></tr>`;
     $('#footInfo').textContent = '—';
     return;
   }
 
   tbody.innerHTML = list.map((t) => {
-    const wait = t.status === 'waiting';
-    const stateCls = wait ? 'wait' : t.status === 'done' ? 'done' : 'replied';
-    const stateText = wait
-      ? `未返信 ${fmtDur((t.waitingHours || 0) * 3600e3)}`
+    const isManual = t.source === 'manual';
+    const wait = !isManual && t.status === 'waiting';
+    const stateCls = isManual ? 'manual' : wait ? 'wait' : t.status === 'done' ? 'done' : 'replied';
+    const stateText = isManual ? '手動'
+      : wait ? `未返信 ${fmtDur((t.waitingHours || 0) * 3600e3)}`
       : t.status === 'done' ? '完了' : '返信済み';
     const base = baseOf(t.category);
-    const clickable = Boolean(CYCLES[base]);
+    const clickable = Boolean(CYCLES[base]) || (isManual && !t.category);
     const tag = t.category
       ? `<span class="tag ${CAT_SLUG[base] || 'other'}${clickable ? ' click' : ''}" ` +
         `data-id="${esc(t.id)}" title="${clickable ? 'クリックで次の状態へ（Shift+クリックで戻る）' : ''}">${esc(t.category)}</span>`
-      : '';
+      : isManual
+        ? `<span class="tag other click" data-id="${esc(t.id)}" title="クリックで「新規」から設定">＋種類</span>`
+        : '';
     const titleAttr = esc(t.title || '');
     const cell = (field, text, cls, tip) =>
       `<td class="${cls ? cls + ' ' : ''}edit" data-id="${esc(t.id)}" data-field="${field}"` +
@@ -181,11 +189,13 @@ function render() {
         ${cell('paperSize', t.paperSize, 'l', t.paperSize)}
         <td>${tag}</td>
         <td class="state ${stateCls}">${esc(stateText)}</td>
+        <td class="delcell"><button class="rowdel" data-id="${esc(t.id)}" title="この行を削除">×</button></td>
       </tr>`;
   }).join('');
 
+  const manualCount = list.filter((t) => t.source === 'manual').length;
   $('#footInfo').textContent =
-    `表示 ${list.length}件 / 本日 ${today.length}件 ・ 自動更新：IMAP 60秒 / Outlook 90秒 ・ セルはダブルクリックで編集（このPC内のみ）`;
+    `表示 ${list.length}件${manualCount ? `（うち手動 ${manualCount}件）` : ''} / 本日 ${today.length}件 ・ 自動更新：IMAP 60秒 / Outlook 90秒 ・ セルはダブルクリックで編集、右端の×で削除（このPC内のみ）`;
 }
 
 /* ---------- data loading ---------- */
@@ -220,15 +230,44 @@ $('#search').addEventListener('input', (ev) => {
 });
 
 $('#tbody').addEventListener('click', async (ev) => {
+  // 行の削除（右端の×）
+  const del = ev.target.closest('.rowdel');
+  if (del) {
+    const id = del.dataset.id;
+    const t = state.data?.threads.find((x) => x.id === id);
+    if (!t) return;
+    const isManual = t.source === 'manual';
+    const idx = state.data.threads.indexOf(t);
+    state.epoch++;
+    if (idx >= 0) state.data.threads.splice(idx, 1);
+    render();
+    try {
+      await api('/api/ledger-row-delete', { method: 'POST', body: { id } });
+      toast(isManual ? '行を削除しました' : '行を削除しました（同じ案件に新着メールが来ると再表示されます）');
+    } catch (e) {
+      if (idx >= 0) state.data.threads.splice(idx, 0, t);
+      render();
+      toast(e.message, true);
+    }
+    return;
+  }
+
   const el = ev.target.closest('.tag.click');
   if (!el || state.pendingTags) return;
   const t = state.data?.threads.find((x) => x.id === el.dataset.id);
   if (!t) return;
   const list = CYCLES[baseOf(t.category)];
-  if (!list) return;
-  const i = list.indexOf(t.category);
+  let next;
+  if (list) {
+    const i = list.indexOf(t.category);
+    next = list[(i + (ev.shiftKey ? list.length - 1 : 1)) % list.length];
+  } else if (t.source === 'manual' && !t.category) {
+    // 手動行の「＋種類」：クリックで「新規」から設定開始
+    next = ev.shiftKey ? '校了' : '新規';
+  } else {
+    return;
+  }
   const prev = t.category;
-  const next = list[(i + (ev.shiftKey ? list.length - 1 : 1)) % list.length];
   // 先に画面へ反映し、保存は背後で行う
   state.pendingTags++;
   state.epoch++;
@@ -302,6 +341,22 @@ $('#tbody').addEventListener('dblclick', (ev) => {
   const td = ev.target.closest('td.edit');
   if (!td || state.editing || state.pendingTags) return;
   startCellEdit(td);
+});
+
+$('#btnAddRow').addEventListener('click', async () => {
+  const btn = $('#btnAddRow');
+  btn.disabled = true;
+  try {
+    await api('/api/ledger-row-add', { method: 'POST', body: {} });
+    state.epoch++;
+    while (state.fetching) await new Promise((r) => setTimeout(r, 50));
+    await refresh();
+    toast('行を追加しました。セルをダブルクリックで入力できます');
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 $('#btnSync').addEventListener('click', async () => {
