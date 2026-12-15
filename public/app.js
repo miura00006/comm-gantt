@@ -120,6 +120,11 @@ function matchHay(t, q) {
   return hay.includes(q);
 }
 
+// ジョイパック専用: Teams（ジョイパック）由来の案件だけを表示する
+function isJoypackThread(t) {
+  return t.source === 'teams' || t.callback === 'ジョイパック';
+}
+
 function ledgerRows() {
   const data = state.data;
   if (!data) return [];
@@ -127,12 +132,8 @@ function ledgerRows() {
   const list = data.threads.filter((t) => {
     // 手動で追加した行は日付に関係なくずっと表示
     if (t.source === 'manual') return !q || matchHay(t, q);
-    if (t.source === 'teams') {
-      if (!isTeamsVisible(t)) return false;
-      return !q || matchHay(t, q);
-    }
-    if (t.source !== 'mail' || t.isBulk) return false;
-    if (!isRecentThread(t)) return false;
+    if (!isJoypackThread(t)) return false;
+    if (!isTeamsVisible(t)) return false;
     return !q || matchHay(t, q);
   });
   return list.sort((a, b) =>
@@ -142,37 +143,32 @@ function ledgerRows() {
 function render() {
   if (!state.data) return;
   const data = state.data;
-  const all = data.threads.filter((t) => t.source === 'mail' && !t.isBulk);
-  const recent = all.filter(isRecentThread);
-  const teamsVisible = data.threads.filter((t) => t.source === 'teams' && isTeamsVisible(t));
+  const all = data.threads.filter(isJoypackThread);
+  const recent = all.filter((t) => isPastWeek(t.lastAt));
+  const teamsVisible = all.filter(isTeamsVisible);
   const teamsCount = teamsVisible.length;
-  const waiting = [
-    ...recent.filter((t) => t.status === 'waiting'),
-    ...teamsVisible.filter((t) => t.status === 'waiting')
-  ];
+  const waiting = teamsVisible.filter((t) => t.status === 'waiting');
   const over24 = waiting.filter((t) => t.waitingHours >= 24).length;
 
   $('#syncInfo').textContent = `最終同期 ${fmtClock(data.sync?.lastSync)}`;
 
-  const imap = data.sync?.imap || {};
   const graph = data.sync?.graph || {};
   const dot = (on, label, err) =>
     `<span><i class="dot ${on ? 'ok' : err ? 'err' : 'ng'}"></i>${label}</span>`;
-  $('#connInfo').innerHTML = `${dot(imap.connected, 'p-1', imap.error)}${dot(graph.connected, 'Teams', graph.error)}`;
+  $('#connInfo').innerHTML = dot(graph.connected, 'Teams', graph.error);
 
   $('#metaLine').innerHTML =
-    `過去7日 ${recent.length}件（履歴 全 ${all.length}件） ・ <b>未返信 ${waiting.length}件</b>（24時間超 ${over24}件）` +
-    ` ・ 本日受信 ${data.stats?.todayIn ?? 0}件 ・ 本日返信 ${data.stats?.todayOut ?? 0}件` +
-    (teamsCount ? ` ・ Teams ${teamsCount}件` : '');
+    `ジョイパック ${teamsCount}件（過去7日 ${recent.length}件・履歴 全 ${all.length}件）` +
+    ` ・ <b>未返信 ${waiting.length}件</b>（24時間超 ${over24}件）`;
 
   const list = ledgerRows();
   const tbody = $('#tbody');
   if (!list.length) {
     const msg = state.search.trim()
-      ? '過去7日分のメール・Teams案件で該当する案件がありません。検索語を変えてみてください。'
+      ? 'ジョイパックの案件で該当するものがありません。検索語を変えてみてください。'
       : all.length
-        ? '過去7日分のメール・Teams案件はありません。それより古い分は表示しません。'
-        : 'まだデータがありません。右上の「接続設定」からメール（IMAP）を接続してください。';
+        ? 'ジョイパックの案件はありません。'
+        : 'まだデータがありません。右上の「接続設定」から Teams（Microsoft 365）にサインインしてください。';
     tbody.innerHTML = `<tr class="empty-row"><td colspan="13">${esc(msg)}</td></tr>`;
     $('#footInfo').textContent = '—';
     return;
@@ -211,13 +207,8 @@ function render() {
   }).join('');
 
   const manualCount = list.filter((t) => t.source === 'manual').length;
-  const listTeams = list.filter((t) => t.source === 'teams').length;
-  const extra = [
-    manualCount ? `手動 ${manualCount}件` : '',
-    listTeams ? `Teams ${listTeams}件` : ''
-  ].filter(Boolean).join('・');
   $('#footInfo').textContent =
-    `表示 ${list.length}件${extra ? `（うち${extra}）` : ''} / 過去7日 ${recent.length}件 ・ 自動更新：IMAP 60秒 / Outlook 90秒 ・ セルはダブルクリックで編集、右端の×で削除（このPC内のみ）`;
+    `表示 ${list.length}件${manualCount ? `（うち手動 ${manualCount}件）` : ''} / ジョイパック ${teamsCount}件 ・ 自動更新：Teams 30秒 ・ セルはダブルクリックで編集、右端の×で削除（このPC内のみ）`;
 }
 
 /* ---------- data loading ---------- */
