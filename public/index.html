@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ジョイパック制作台帳</title>
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=20261217d">
 </head>
 <body>
 <div class="app">
@@ -17,43 +17,55 @@
       <button class="btn" id="btnAddRow" title="メールとは別に、空の行を1行追加します">＋ 行追加</button>
       <button class="btn" id="btnSync">今すぐ同期</button>
       <button class="btn" id="btnSettings">接続設定</button>
+      <a class="btn logoutbtn" id="btnLogout" href="/logout" title="ログアウトしてログイン画面に戻る">ログアウト</a>
     </div>
   </header>
 
-  <div class="meta" id="metaLine">読み込み中…</div>
+  <div class="metabar">
+    <div class="meta" id="metaLine">読み込み中…</div>
+    <div class="filters">
+      <button class="fbtn" id="btnWorkCheck" aria-pressed="false" title="オンにすると「入稿送信済み」の行を非表示にします（もう一度押すと全行表示）">業務確認</button>
+      <button class="fbtn" id="btnWorkType" title="クリックで状態を切り替え：全件 → 新規依頼 → 新規送信済み → 修正依頼 → 修正送信済み → 入稿依頼 → 入稿送信済み → 全件">業務内容</button>
+      <span class="fsep"></span>
+      <div class="dlrange" title="依頼日がこの期間の行をExcel(.xlsx)でダウンロード">
+        <input type="date" id="dlFrom" class="dlinput" aria-label="開始日">
+        <span class="dltilde">～</span>
+        <input type="date" id="dlTo" class="dlinput" aria-label="終了日">
+        <button class="fbtn" id="btnXlsx" title="指定した期間（依頼日基準・両端含む）の台帳をExcelでダウンロード">Excelダウンロード</button>
+      </div>
+    </div>
+  </div>
 
   <div class="sheetwrap">
     <table class="sheet">
       <colgroup>
-        <col style="width:76px">
-        <col style="width:45px">
-        <col style="width:45px">
-        <col style="width:45px">
-        <col style="width:82px">
+        <col style="width:86px">
+        <col style="width:54px">
         <col style="width:64px">
+        <col style="width:116px">
+        <col style="width:88px">
+        <col style="width:400px">
         <col style="width:160px">
-        <col style="width:150px">
-        <col style="width:105px">
         <col style="width:84px">
-        <col style="width:98px">
-        <col style="width:100px">
-        <col style="width:30px">
+        <col style="width:88px">
+        <col style="width:260px">
+        <col style="width:330px">
+        <col style="width:51px">
       </colgroup>
       <thead>
         <tr>
           <th class="l">台帳No</th>
           <th>依頼日</th>
-          <th>入稿日</th>
-          <th>折込日</th>
-          <th>クライアント</th>
-          <th class="l">拠点名</th>
-          <th class="l">案件名</th>
+          <th>入稿期限</th>
+          <th class="l">拠点</th>
           <th class="l">営業担当</th>
           <th class="l">制作内容</th>
-          <th class="l">サイズ</th>
-          <th>種類</th>
+          <th>状態</th>
+          <th>経過時間</th>
           <th>制作者</th>
-          <th class="delth" aria-label="削除"></th>
+          <th class="l">その他</th>
+          <th class="l">件名統合</th>
+          <th class="delth">削除</th>
         </tr>
       </thead>
       <tbody id="tbody"></tbody>
@@ -99,12 +111,23 @@
         </div>
       </div>
 
+      <div class="section">
+        <h3><i class="statedot ng" id="alinezDot"></i>AlineZ connect（制作発注一覧）</h3>
+        <p class="hint">connect.alinez.net の「制作発注一覧」を読み取って台帳として表示します。<b>読み取りのみ</b>で、サイト側の操作は行いません。パスワードはこのPCのWindows暗号化（DPAPI）で保存し、画面には表示しません。</p>
+        <div class="field"><label for="alinezId">ログインID</label><input id="alinezId" placeholder="login ID" autocomplete="username"></div>
+        <div class="field"><label for="alinezPass">パスワード</label><input id="alinezPass" type="password" placeholder="保存済みの場合は空欄でOK" autocomplete="current-password"></div>
+        <div class="mrow">
+          <button class="mbtn" id="btnAlinezSave">接続して保存</button>
+          <span class="mstatus" id="alinezMsg"></span>
+        </div>
+      </div>
+
     </div>
   </div>
 </div>
 
 <div id="toast"></div>
 
-<script src="app.js"></script>
+<script src="app.js?v=20261217d"></script>
 </body>
 </html>

@@ -2,19 +2,36 @@
 
 const $ = (sel) => document.querySelector(sel);
 
-const CAT_SLUG = { 新規: 'new', 修正: 'fix', 入稿: 'nyuko', 校了: 'koryo', その他: 'other' };
-
-// クリックで巡回する状態（種類の色は先頭の系統で決める）
-const CYCLES = {
-  新規: ['新規', '新規制作中', '新規完了', '新規完了メール送信済み'],
-  修正: ['修正', '修正制作中', '修正完了', '修正完了メール送信済み'],
-  入稿: ['入稿', '入稿中', '入稿完了', '入稿完了メール送信済み']
+// 状態は6項目（Teamsの会話から自動判定、クリックで手動変更）
+const STATES = ['新規依頼', '新規送信済み', '修正依頼', '修正送信済み', '入稿依頼', '入稿送信済み'];
+const STATE_STYLE = {
+  新規依頼: { tag: 'new-req', row: 'row-new' },
+  新規送信済み: { tag: 'new-sent', row: '' },
+  修正依頼: { tag: 'fix-req', row: 'row-fix' },
+  修正送信済み: { tag: 'fix-sent', row: '' },
+  入稿依頼: { tag: 'nyuko-req', row: 'row-nyuko' },
+  入稿送信済み: { tag: 'nyuko-sent', row: 'row-nyuko-sent' }
 };
-const baseOf = (s) => String(s || '').replace(/(完了メール送信済み|制作中|完了|中)$/, '') || String(s || '');
+
+// 業務内容ボタンの巡回順（6状態）と色
+const CONTENT_FILTERS = [...STATES];
+const CONTENT_STYLE = {
+  新規依頼: 'c-new-req',
+  新規送信済み: 'c-new-sent',
+  修正依頼: 'c-fix-req',
+  修正送信済み: 'c-fix-sent',
+  入稿依頼: 'c-nyuko-req',
+  入稿送信済み: 'c-nyuko-sent'
+};
+
+// 制作者の巡回候補（クリックで順に切替、最後の空欄でクリア）
+const CREATOR_OPTIONS = ['000', '003', '005', '007', '006', '008', '009', '多人', '001', ''];
 
 const state = {
   data: null,
   search: '',
+  hideNyukoSent: false, // 業務確認: ONで入稿送信済みの行を隠す
+  contentFilter: '',    // 業務内容: ''=全件
   settings: null,
   fetching: false,
   pendingTags: 0,
@@ -35,6 +52,54 @@ function fmtMD(ms) {
   if (!ms) return '';
   const d = new Date(ms);
   return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function fmtDT(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// 先方（ジョイパック）からの最後の指示（受信）時刻と、そこからの経過時間
+function instructionInfo(t) {
+  const base = t.lastInAt || t.firstInAt || 0;
+  if (!base) return null;
+  return { base, h: Math.max(0, (Date.now() - base) / 3600000) };
+}
+
+// クリップボードへコピー（Clipboard API が使えない環境では execCommand で代替）
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) { /* fall through */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+// 件名統合: 台帳No + 拠点 + 制作内容（Teamsの元コードと同じ並び）
+function mergedSubject(t) {
+  const head = `${t.ledgerNo || ''}${t.storeName || ''}`;
+  return [head, t.contentType || ''].filter(Boolean).join('／');
+}
+
+function fmtElapsed(info) {
+  if (!info) return '';
+  if (info.h < 1) return `${Math.max(1, Math.round(info.h * 60))}分`;
+  return `${Math.floor(info.h)}時間`;
 }
 
 // 「12/14」「12-14」「2026/12/14」をその日の0時のepochへ
@@ -114,7 +179,7 @@ function isTeamsVisible(t) {
 
 function matchHay(t, q) {
   const hay = [
-    t.ledgerNo, t.officeName, t.storeName, t.contentType, t.paperSize, t.creator,
+    t.ledgerNo, t.officeName, t.storeName, t.contentType, t.paperSize, t.creator, t.other,
     t.counterpart, t.title, t.category, t.accountLabel, t.callback, t.chatName
   ].join(' ').toLowerCase();
   return hay.includes(q);
@@ -125,16 +190,34 @@ function isJoypackThread(t) {
   return t.source === 'teams' || t.callback === 'ジョイパック';
 }
 
+// 業務確認・業務内容ボタンによる絞り込み
+function matchWorkFilter(t) {
+  if (state.hideNyukoSent && t.category === '入稿送信済み') return false;
+  const f = state.contentFilter;
+  if (!f) return true;
+  return t.category === f;
+}
+
+// 日付窓・ジョイパック判定・検索だけを適用した基本の表示対象
+function rowBaseMatch(t, q) {
+  // 手動で追加した行は日付に関係なくずっと表示
+  if (t.source === 'manual') return !q || matchHay(t, q);
+  // AlineZ connect の制作発注一覧（状態はこちら目線の6状態に変換済み）
+  if (t.source === 'alinez') return !q || matchHay(t, q);
+  if (!isJoypackThread(t)) return false;
+  if (!isTeamsVisible(t)) return false;
+  return !q || matchHay(t, q);
+}
+
 function ledgerRows() {
   const data = state.data;
   if (!data) return [];
   const q = state.search.trim().toLowerCase();
+  // 台帳の対象は Connect（AlineZ）の発注と手動追加行のみ（2026-12-17 ユーザー指定）。
+  // Teams/メール由来の行はデータとしては残るが一覧には出さない。
   const list = data.threads.filter((t) => {
-    // 手動で追加した行は日付に関係なくずっと表示
-    if (t.source === 'manual') return !q || matchHay(t, q);
-    if (!isJoypackThread(t)) return false;
-    if (!isTeamsVisible(t)) return false;
-    return !q || matchHay(t, q);
+    if (t.source !== 'alinez' && t.source !== 'manual') return false;
+    return rowBaseMatch(t, q) && matchWorkFilter(t);
   });
   return list.sort((a, b) =>
     (b.firstInAt || b.lastAt) - (a.firstInAt || a.lastAt) || b.lastAt - a.lastAt);
@@ -143,72 +226,93 @@ function ledgerRows() {
 function render() {
   if (!state.data) return;
   const data = state.data;
-  const all = data.threads.filter(isJoypackThread);
-  const recent = all.filter((t) => isPastWeek(t.lastAt));
-  const teamsVisible = all.filter(isTeamsVisible);
-  const teamsCount = teamsVisible.length;
-  const waiting = teamsVisible.filter((t) => t.status === 'waiting');
-  const over24 = waiting.filter((t) => t.waitingHours >= 24).length;
+  // 台帳は Connect（AlineZ）の発注と手動追加行で構成（2026-12-17 ユーザー指定）
+  const alzAll = data.threads.filter((t) => t.source === 'alinez');
+  const manualAll = data.threads.filter((t) => t.source === 'manual');
+  const alzReq = alzAll.filter((t) => /依頼$/.test(String(t.category || ''))).length;
+  const alzSent = alzAll.length - alzReq;
 
   $('#syncInfo').textContent = `最終同期 ${fmtClock(data.sync?.lastSync)}`;
 
-  const graph = data.sync?.graph || {};
+  const alzSync = data.sync?.alinez || {};
   const dot = (on, label, err) =>
     `<span><i class="dot ${on ? 'ok' : err ? 'err' : 'ng'}"></i>${label}</span>`;
-  $('#connInfo').innerHTML = dot(graph.connected, 'Teams', graph.error);
+  $('#connInfo').innerHTML = dot(Boolean(alzSync.configured) && !alzSync.error, 'AlineZ', alzSync.error);
 
-  $('#metaLine').innerHTML =
-    `ジョイパック ${teamsCount}件（過去7日 ${recent.length}件・履歴 全 ${all.length}件）` +
-    ` ・ <b>未返信 ${waiting.length}件</b>（24時間超 ${over24}件）`;
+  $('#metaLine').innerHTML = alzSync.configured
+    ? `<span title="AlineZ connect 制作発注一覧（最終取得 ${esc(fmtDT(alzSync.fetchedAt || 0))}）">` +
+      `AlineZ（Connect） <b>${alzAll.length}件</b>（依頼 ${alzReq}件・送信済み ${alzSent}件）</span>` +
+      (manualAll.length ? ` ・ <span title="手動で追加した行">手動 ${manualAll.length}件</span>` : '') +
+      (alzSync.error ? ` ・ <span class="errtext">取得エラー：${esc(alzSync.error)}</span>` : '')
+    : 'AlineZ connect 未設定 — 右上の「接続設定」から設定してください';
+
+  const fbtnCheck = $('#btnWorkCheck');
+  if (fbtnCheck) {
+    fbtnCheck.classList.toggle('on', state.hideNyukoSent);
+    fbtnCheck.setAttribute('aria-pressed', state.hideNyukoSent ? 'true' : 'false');
+    fbtnCheck.textContent = state.hideNyukoSent ? '業務確認：ON' : '業務確認';
+  }
+  const fbtnType = $('#btnWorkType');
+  if (fbtnType) {
+    const f = state.contentFilter;
+    fbtnType.textContent = f || '業務内容';
+    fbtnType.className = 'fbtn' + (f && CONTENT_STYLE[f] ? ' ' + CONTENT_STYLE[f] : '');
+  }
 
   const list = ledgerRows();
   const tbody = $('#tbody');
   if (!list.length) {
+    const filtering = state.hideNyukoSent || state.contentFilter;
     const msg = state.search.trim()
-      ? 'ジョイパックの案件で該当するものがありません。検索語を変えてみてください。'
-      : all.length
-        ? 'ジョイパックの案件はありません。'
-        : 'まだデータがありません。右上の「接続設定」から Teams（Microsoft 365）にサインインしてください。';
-    tbody.innerHTML = `<tr class="empty-row"><td colspan="13">${esc(msg)}</td></tr>`;
+      ? 'AlineZ（Connect）の発注で該当するものがありません。検索語を変えてみてください。'
+      : filtering
+        ? '条件に合う案件はありません。（業務確認・業務内容ボタンで表示を切り替えられます）'
+        : (alzAll.length || manualAll.length)
+          ? 'AlineZ（Connect）の発注はありません。'
+          : 'まだデータがありません。右上の「接続設定」から AlineZ connect を設定して同期してください。';
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="12">${esc(msg)}</td></tr>`;
     $('#footInfo').textContent = '—';
     return;
   }
 
   tbody.innerHTML = list.map((t) => {
     const isManual = t.source === 'manual';
-    const base = baseOf(t.category);
-    const clickable = Boolean(CYCLES[base]) || (isManual && !t.category);
+    const stl = STATE_STYLE[t.category] || null;
+    const clickable = Boolean(stl) || (isManual && !t.category);
+    const tagTip = t.alinezStatus
+      ? `AlineZ表示：${t.alinezStatus}${clickable ? '（クリックで次の状態へ・Shift+クリックで戻る）' : ''}`
+      : (clickable ? 'クリックで次の状態へ（Shift+クリックで戻る）' : '');
     const tag = t.category
-      ? `<span class="tag ${CAT_SLUG[base] || 'other'}${clickable ? ' click' : ''}" ` +
-        `data-id="${esc(t.id)}" title="${clickable ? 'クリックで次の状態へ（Shift+クリックで戻る）' : ''}">${esc(t.category)}</span>`
+      ? `<span class="tag ${stl ? stl.tag : 'other'}${clickable ? ' click' : ''}" ` +
+        `data-id="${esc(t.id)}" title="${esc(tagTip)}">${esc(t.category)}</span>`
       : isManual
-        ? `<span class="tag other click" data-id="${esc(t.id)}" title="クリックで「新規」から設定">＋種類</span>`
+        ? `<span class="tag other click" data-id="${esc(t.id)}" title="クリックで「新規依頼」から設定">＋状態</span>`
         : '';
     const titleAttr = esc(t.chatName ? `${t.title || ''}（${t.chatName}）` : (t.title || ''));
+    const instr = instructionInfo(t);
     const cell = (field, text, cls, tip) =>
       `<td class="${cls ? cls + ' ' : ''}edit" data-id="${esc(t.id)}" data-field="${field}"` +
       `${tip !== undefined ? ` title="${esc(tip)}"` : ''}>${esc(text)}</td>`;
     return `
-      <tr title="${titleAttr}">
+      <tr class="${stl && stl.row ? stl.row : ''}" title="${titleAttr}">
         ${cell('ledgerNo', t.ledgerNo, 'l no')}
         ${cell('firstInAt', fmtMD(t.firstInAt), '', 'ダブルクリックで編集')}
-        ${cell('nyukouAt', fmtMD(t.nyukouAt), '', 'ダブルクリックで編集')}
-        ${cell('orikomiAt', fmtMD(t.orikomiAt), '', 'ダブルクリックで編集')}
-        ${cell('callback', t.callback || '', '', t.callback || 'ダブルクリックで編集')}
-        ${cell('officeName', t.officeName || '', 'l', t.officeName || 'ダブルクリックで編集')}
+        ${cell('deadlineAt', fmtMD(t.deadlineAt), '', '入稿期限（ダブルクリックで編集）')}
         ${cell('storeName', t.storeName, 'l', t.storeName)}
         ${cell('counterpart', t.counterpart, 'l', t.counterpart)}
         ${cell('contentType', t.contentType, 'l', t.contentType)}
-        ${cell('paperSize', t.paperSize, 'l', t.paperSize)}
         <td>${tag}</td>
-        ${cell('creator', t.creator || '', 'l creator', t.creator || 'ダブルクリックで編集')}
+        <td class="elapsed${instr && instr.h >= 24 ? ' over' : ''}"${instr ? ` title="先方指示 ${esc(fmtDT(instr.base))}"` : ''}>${esc(fmtElapsed(instr))}</td>
+        <td class="creatorcell"><span class="creatorcycle" data-id="${esc(t.id)}" title="クリックで制作者を切り替え（Shift+クリックで戻る）">${esc(t.creator || '')}</span></td>
+        ${cell('other', t.other || '', 'l other', t.other ? 'ダブルクリックで編集（自由記入）' : 'ダブルクリックで入力（自由記入）')}
+        <td class="l merged" data-copy="${esc(mergedSubject(t))}" title="クリックでコピー">${esc(mergedSubject(t))}</td>
         <td class="delcell"><button class="rowdel" data-id="${esc(t.id)}" title="この行を削除">×</button></td>
       </tr>`;
   }).join('');
 
   const manualCount = list.filter((t) => t.source === 'manual').length;
   $('#footInfo').textContent =
-    `表示 ${list.length}件${manualCount ? `（うち手動 ${manualCount}件）` : ''} / ジョイパック ${teamsCount}件 ・ 自動更新：Teams 30秒 ・ セルはダブルクリックで編集、右端の×で削除（このPC内のみ）`;
+    `表示 ${list.length}件${manualCount ? `（うち手動 ${manualCount}件）` : ''} / AlineZ（Connect） ${alzAll.length}件 ・ 自動更新：AlineZ 5分 ・ 制作者はクリックで切替、セルはダブルクリックで編集、右端の×で削除（このPC内のみ）`;
 }
 
 /* ---------- data loading ---------- */
@@ -242,6 +346,45 @@ $('#search').addEventListener('input', (ev) => {
   render();
 });
 
+// 業務確認: 入稿送信済みの行を表示／非表示
+$('#btnWorkCheck').addEventListener('click', () => {
+  state.hideNyukoSent = !state.hideNyukoSent;
+  render();
+});
+
+// 業務内容: 全件 → 新規依頼 → 新規送信済み → 修正依頼 → 修正送信済み → 入稿依頼 → 入稿送信済み → 全件
+const btnWorkType = $('#btnWorkType');
+if (btnWorkType) {
+  btnWorkType.addEventListener('click', () => {
+    const order = ['', ...CONTENT_FILTERS];
+    const i = order.indexOf(state.contentFilter);
+    state.contentFilter = order[(i + 1) % order.length];
+    render();
+  });
+}
+
+// 期間指定のExcelダウンロード: 初期値は当月1日〜今日
+(() => {
+  const pad = (n) => String(n).padStart(2, '0');
+  const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const now = new Date();
+  const from = $('#dlFrom'), to = $('#dlTo');
+  if (from && !from.value) from.value = ymd(new Date(now.getFullYear(), now.getMonth(), 1));
+  if (to && !to.value) to.value = ymd(now);
+})();
+
+$('#btnXlsx').addEventListener('click', () => {
+  const from = $('#dlFrom').value;
+  const to = $('#dlTo').value;
+  if (!from || !to) { alert('開始日と終了日を指定してください。'); return; }
+  if (from > to) { alert('開始日は終了日以前にしてください。'); return; }
+  const a = document.createElement('a');
+  a.href = `/api/ledger-xlsx?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+});
+
 $('#tbody').addEventListener('click', async (ev) => {
   // 行の削除（右端の×）
   const del = ev.target.closest('.rowdel');
@@ -249,6 +392,8 @@ $('#tbody').addEventListener('click', async (ev) => {
     const id = del.dataset.id;
     const t = state.data?.threads.find((x) => x.id === id);
     if (!t) return;
+    const label = mergedSubject(t) || t.title || '';
+    if (!window.confirm(label ? `本当に削除しますか？\n\n${label}` : '本当に削除しますか？')) return;
     const isManual = t.source === 'manual';
     const idx = state.data.threads.indexOf(t);
     state.epoch++;
@@ -265,18 +410,54 @@ $('#tbody').addEventListener('click', async (ev) => {
     return;
   }
 
+  const mEl = ev.target.closest('.merged');
+  if (mEl && state.data) {
+    const text = mEl.dataset.copy || '';
+    if (!text) return;
+    const ok = await copyText(text);
+    toast(ok ? '件名をコピーしました' : 'コピーできませんでした', !ok);
+    return;
+  }
+
+  const cc = ev.target.closest('.creatorcycle');
+  if (cc) {
+    if (state.pendingTags) return;
+    const t = state.data?.threads.find((x) => x.id === cc.dataset.id);
+    if (!t) return;
+    const cur = String(t.creator || '');
+    const idx = CREATOR_OPTIONS.indexOf(cur);
+    const next = idx < 0
+      ? CREATOR_OPTIONS[0]
+      : CREATOR_OPTIONS[(idx + (ev.shiftKey ? -1 : 1) + CREATOR_OPTIONS.length) % CREATOR_OPTIONS.length];
+    const prev = t.creator;
+    state.pendingTags++;
+    state.epoch++;
+    t.creator = next;
+    render();
+    toast(next ? `制作者を「${next}」にしました` : '制作者を空欄にしました');
+    try {
+      await api('/api/ledger-field', { method: 'POST', body: { id: t.id, field: 'creator', value: next } });
+    } catch (e) {
+      t.creator = prev;
+      render();
+      toast(e.message, true);
+    } finally {
+      state.pendingTags--;
+    }
+    return;
+  }
+
   const el = ev.target.closest('.tag.click');
   if (!el || state.pendingTags) return;
   const t = state.data?.threads.find((x) => x.id === el.dataset.id);
   if (!t) return;
-  const list = CYCLES[baseOf(t.category)];
   let next;
-  if (list) {
-    const i = list.indexOf(t.category);
-    next = list[(i + (ev.shiftKey ? list.length - 1 : 1)) % list.length];
+  if (STATES.includes(t.category)) {
+    const i = STATES.indexOf(t.category);
+    next = STATES[(i + (ev.shiftKey ? STATES.length - 1 : 1)) % STATES.length];
   } else if (t.source === 'manual' && !t.category) {
-    // 手動行の「＋種類」：クリックで「新規」から設定開始
-    next = ev.shiftKey ? '校了' : '新規';
+    // 手動行の「＋状態」：クリックで「新規依頼」から設定開始
+    next = ev.shiftKey ? STATES[STATES.length - 1] : STATES[0];
   } else {
     return;
   }
@@ -286,7 +467,7 @@ $('#tbody').addEventListener('click', async (ev) => {
   state.epoch++;
   t.category = next;
   render();
-  toast(`種類を「${next}」にしました`);
+  toast(`状態を「${next}」にしました`);
   try {
     await api('/api/ledger-state', { method: 'POST', body: { id: t.id, value: next } });
   } catch (e) {
@@ -304,7 +485,7 @@ function startCellEdit(td) {
   const t = state.data?.threads.find((x) => x.id === td.dataset.id);
   if (!t) return;
   const field = td.dataset.field;
-  const isDate = field === 'firstInAt' || field === 'nyukouAt' || field === 'orikomiAt';
+  const isDate = field === 'firstInAt' || field === 'deadlineAt' || field === 'nyukouAt' || field === 'orikomiAt';
   const cur = isDate ? fmtMD(t[field]) : String(t[field] || '');
   const width = Math.max(td.offsetWidth, isDate ? 96 : 140);
   state.editing = true;
@@ -440,6 +621,15 @@ async function loadSettings() {
         if (st.error) setMsg('#teamsMsg', st.error, 'err');
       } catch {}
     }
+
+    const alz = s.alinez || {};
+    $('#alinezId').value = alz.id || '';
+    $('#alinezPass').value = '';
+    $('#alinezPass').placeholder = alz.configured ? '保存済み（変更する場合のみ入力）' : 'パスワード';
+    $('#alinezDot').className = 'statedot ' + (alz.configured && !alz.error ? 'ok' : alz.error ? 'err' : 'ng');
+    if (alz.error) setMsg('#alinezMsg', alz.error, 'err');
+    else if (alz.configured) setMsg('#alinezMsg', `接続済み（発注 ${Number(alz.listed) || 0}件）`, 'ok');
+    else setMsg('#alinezMsg', '', '');
   } catch (e) {
     toast(e.message, true);
   }
@@ -479,6 +669,30 @@ $('#btnImapSave').addEventListener('click', async () => {
 $('#btnTeamsAuth').addEventListener('click', () => {
   setMsg('#teamsMsg', 'ブラウザーでサインイン画面を開いています…', '');
   window.location.href = '/auth/start';
+});
+
+$('#btnAlinezSave').addEventListener('click', async () => {
+  const btn = $('#btnAlinezSave');
+  const payload = {
+    id: $('#alinezId').value.trim(),
+    password: $('#alinezPass').value
+  };
+  btn.disabled = true;
+  setMsg('#alinezMsg', 'ログインを確認しています…', '');
+  try {
+    const r = await api('/api/alinez', { method: 'POST', body: payload });
+    setMsg('#alinezMsg', `接続しました（発注 ${Number(r.total) || 0}件）。同期を開始します。`, 'ok');
+    $('#alinezPass').value = '';
+    $('#alinezPass').placeholder = '保存済み（変更する場合のみ入力）';
+    $('#alinezDot').className = 'statedot ok';
+    toast('AlineZ connect に接続しました');
+    setTimeout(refresh, 2500);
+  } catch (e) {
+    setMsg('#alinezMsg', e.message, 'err');
+    $('#alinezDot').className = 'statedot err';
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 /* ---------- boot ---------- */

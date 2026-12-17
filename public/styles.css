@@ -40,18 +40,60 @@ input#search:focus { outline: 2px solid #cfe3ff; border-color: #79aef2; }
 }
 .btn:hover { background: #f0f4fa; border-color: #9aa9bd; }
 .btn:disabled { opacity: .55; cursor: default; }
+a.btn { display: inline-flex; align-items: center; text-decoration: none; box-sizing: border-box; }
 
+.metabar {
+  flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
+  padding: 4px 14px; background: #fcfcfc; border-bottom: 1px solid #dcdcdc;
+}
 .meta {
-  flex: none; padding: 6px 14px; font-size: 11px; color: #666;
-  background: #fcfcfc; border-bottom: 1px solid #dcdcdc;
+  flex: 1 1 220px; min-width: 0; font-size: 11px; color: #666;
 }
 .meta b { color: #b00000; font-weight: 700; }
+.meta .errtext { color: #c62828; }
+
+/* 切り替えボタン（業務確認・業務内容）・期間指定DL */
+.filters { flex: 0 1 auto; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.fbtn {
+  height: 24px; padding: 0 12px; font: inherit; font-size: 12px; font-weight: 600;
+  background: #fff; color: #1f1f1f; border: 1px solid #bdbdbd; border-radius: 3px;
+  cursor: pointer; white-space: nowrap;
+}
+.fbtn:hover { filter: brightness(.95); }
+.fbtn.on { background: #333; color: #fff; border-color: #333; }
+
+/* 業務内容ボタン（状態6項目を順に巡回。タグと同じ配色） */
+.fbtn.c-new-req { background: #1b0f9c; border-color: #1b0f9c; color: #fff; }
+.fbtn.c-new-sent { background: #fff; border-color: #9a9a9a; color: #1f1f1f; }
+.fbtn.c-fix-req { background: #ff8c00; border-color: #e07b00; color: #111; }
+.fbtn.c-fix-sent { background: #fff; border-color: #9a9a9a; color: #1f1f1f; }
+.fbtn.c-nyuko-req { background: #e00000; border-color: #e00000; color: #fff; }
+.fbtn.c-nyuko-sent { background: #fff; border-color: #9a9a9a; color: #1f1f1f; }
+
+/* 期間指定のExcelダウンロード */
+.fsep { width: 1px; height: 18px; background: #d5d5d5; margin: 0 2px; }
+.dlrange { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.dlinput {
+  height: 24px; box-sizing: border-box; width: 122px; padding: 0 4px;
+  font: inherit; font-size: 12px; color: #1f1f1f; background: #fff;
+  border: 1px solid #bdbdbd; border-radius: 3px;
+}
+.dlinput:focus { outline: 2px solid #7aa7e0; outline-offset: -1px; }
+.dltilde { font-size: 12px; color: #555; }
+#btnXlsx { background: #107c41; border-color: #0b5f32; color: #fff; }
+#btnXlsx:hover { filter: brightness(1.08); }
 
 /* ---------- sheet ---------- */
 
 .sheetwrap { flex: 1; min-height: 0; overflow: auto; background: #fff; }
 
-table.sheet { border-collapse: collapse; width: 100%; min-width: 1000px; table-layout: fixed; }
+table.sheet { border-collapse: collapse; width: 1717px; table-layout: fixed; }
+
+.sheet td.merged { cursor: copy; user-select: text; white-space: normal; word-break: break-all; line-height: 1.3; }
+.sheet td.merged:hover { background: #eaf3ff; }
+
+.sheet td.elapsed { font-variant-numeric: tabular-nums; color: #555; }
+.sheet td.elapsed.over { color: #b00000; font-weight: 700; }
 
 .sheet th {
   position: sticky; top: 0; z-index: 2;
@@ -68,7 +110,26 @@ table.sheet { border-collapse: collapse; width: 100%; min-width: 1000px; table-l
   text-align: center;
 }
 .sheet td.l { text-align: left; }
+/* 状態が「依頼」の行は行全体を色付け（送信済みは白のまま） */
+.sheet tbody tr.row-new td { background: #d6eef8; }
+.sheet tbody tr.row-fix td { background: #ffff00; }
+.sheet tbody tr.row-nyuko td { background: #ffd6e0; }
+/* 入稿送信済みの行は濃いグレー（文字は白） */
+.sheet tbody tr.row-nyuko-sent td { background: #595959; color: #fff; }
+.sheet tbody tr.row-nyuko-sent td.elapsed { color: #e8e8e8; }
+.sheet tbody tr.row-nyuko-sent td.elapsed.over { color: #ffb3b3; }
+.sheet tbody tr.row-nyuko-sent td.blank { color: #cfcfcf; }
+.sheet tbody tr.row-nyuko-sent .rowdel { color: #e0e0e0; }
 .sheet tbody tr:hover td { background: #eaf3ff; }
+.sheet tbody tr.row-nyuko-sent:hover td { background: #6b6b6b; }
+
+/* 制作者: クリックで巡回 */
+.sheet td.creatorcell { padding: 0 3px; }
+.creatorcycle {
+  display: block; min-height: 26px; line-height: 26px; cursor: pointer;
+  user-select: none; border-radius: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.creatorcycle:hover { box-shadow: 0 0 0 1px rgba(0,0,0,.25) inset; background: rgba(0,0,0,.04); }
 
 /* セルの手動編集 */
 .sheet td.edit { cursor: cell; }
@@ -95,6 +156,13 @@ table.sheet { border-collapse: collapse; width: 100%; min-width: 1000px; table-l
 .tag.nyuko { color: #6a3fb5; background: #f1ebfb; border-color: #d5c5f2; }
 .tag.koryo { color: #1f7a3d; background: #e9f6ed; border-color: #bfe3cb; }
 .tag.other { color: #555; background: #f2f2f2; border-color: #d9d9d9; }
+/* 状態6項目のタグ色（新規依頼=C100 M100／修正依頼=オレンジ／入稿依頼=赤、送信済み=白） */
+.tag.new-req { color: #fff; background: #1b0f9c; border-color: #1b0f9c; }
+.tag.fix-req { color: #111; background: #ff8c00; border-color: #e07b00; }
+.tag.nyuko-req { color: #fff; background: #e00000; border-color: #e00000; }
+.tag.new-sent, .tag.fix-sent, .tag.nyuko-sent {
+  color: #1f1f1f; background: #fff; border-color: #cfcfcf;
+}
 
 .sheet td.state { font-weight: 600; }
 .sheet td.state.wait { color: #b00000; }
@@ -106,8 +174,8 @@ table.sheet { border-collapse: collapse; width: 100%; min-width: 1000px; table-l
 .sheet td.blank { color: #c0c0c0; }
 
 /* 行の削除ボタン・手動追加行 */
-.sheet th.delth { padding: 0; }
-.sheet td.delcell { padding: 0; text-align: center; }
+.sheet th.delth { padding: 0 4px; position: sticky; top: 0; right: 0; z-index: 4; box-shadow: -1px 0 0 #c9c9c9; }
+.sheet td.delcell { padding: 0; text-align: center; position: sticky; right: 0; z-index: 1; box-shadow: -1px 0 0 #dcdcdc; }
 .rowdel {
   width: 100%; height: 22px; border: 0; background: transparent;
   color: #9a9a9a; font-size: 14px; line-height: 1; cursor: pointer; padding: 0;

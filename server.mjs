@@ -1,6 +1,8 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 
 import {
@@ -9,7 +11,9 @@ import {
 import { dpapi } from './lib/secrets.mjs';
 import * as imap from './lib/imap.mjs';
 import * as teams from './lib/teams.mjs';
+import * as alinez from './lib/alinez.mjs';
 import { composeThreads } from './lib/compose.mjs';
+import { buildLedgerXlsx, ledgerItemsForRange } from './lib/ledger-xlsx.mjs';
 
 ensureDataDir();
 
@@ -21,6 +25,8 @@ const URL_BASE = `http://${HOST}:${PORT}/`;
 const DONE_FILE = path.join(DATA_DIR, 'done.json');
 const IMAP_CONFIG_FILE = path.join(DATA_DIR, 'imap-config.json');
 const IMAP_SECRET_FILE = path.join(DATA_DIR, 'imap-secret.txt');
+const ALINEZ_CONFIG_FILE = path.join(DATA_DIR, 'alinez-config.json');
+const ALINEZ_SECRET_FILE = path.join(DATA_DIR, 'alinez-secret.txt');
 const LEDGER_STATE_FILE = path.join(DATA_DIR, 'ledger-state.json');
 const LEDGER_FIELDS_FILE = path.join(DATA_DIR, 'ledger-fields.json');
 const MANUAL_ROWS_FILE = path.join(DATA_DIR, 'manual-rows.json');
@@ -36,18 +42,17 @@ let lastOverview = null;
 
 // セルの手動編集（台帳No・日付・店名など）。手動値を優先する。
 const LEDGER_FIELD_NAMES = [
-  'ledgerNo', 'firstInAt', 'nyukouAt', 'orikomiAt', 'callback',
-  'officeName', 'storeName', 'counterpart', 'contentType', 'paperSize', 'creator'
+  'ledgerNo', 'firstInAt', 'deadlineAt', 'nyukouAt', 'orikomiAt', 'callback',
+  'officeName', 'storeName', 'counterpart', 'contentType', 'paperSize', 'creator', 'other'
 ];
 
-// 種類の手動ステータス（クリックで巡回）。メールの自動判定より優先する。
+// 状態の手動ステータス（クリックで巡回する6項目）。Teamsの自動判定より優先する。
 const LEDGER_STATES = new Set([
-  '新規', '新規制作中', '新規完了', '新規完了メール送信済み',
-  '修正', '修正制作中', '修正完了', '修正完了メール送信済み',
-  '入稿', '入稿中', '入稿完了', '入稿完了メール送信済み',
-  '校了', 'その他'
+  '新規依頼', '新規送信済み',
+  '修正依頼', '修正送信済み',
+  '入稿依頼', '入稿送信済み'
 ]);
-const ledgerBaseOf = (s) => String(s || '').replace(/(完了メール送信済み|制作中|完了|中)$/, '') || String(s || '');
+const ledgerBaseOf = (s) => String(s || '').replace(/(送信済み|依頼|完了メール送信済み|制作中|完了|中)$/, '') || String(s || '');
 
 // ---------- 起動時の復元 ----------
 
@@ -75,6 +80,30 @@ async function saveImap(cfg, pass) {
   fs.writeFileSync(IMAP_SECRET_FILE, enc, 'utf8');
   imapPassword = pass;
   imap.setConfig(cfg, pass);
+}
+
+async function restoreAlinez() {
+  const saved = readJson(ALINEZ_CONFIG_FILE, null);
+  if (!saved || !saved.id) return;
+  let pass = null;
+  try {
+    if (fs.existsSync(ALINEZ_SECRET_FILE)) {
+      const enc = fs.readFileSync(ALINEZ_SECRET_FILE, 'utf8').trim();
+      if (enc) pass = await dpapi('unprotect', enc);
+    }
+  } catch (e) {
+    console.warn('[alinez] 保存済みパスワードの復号に失敗しました:', e.message);
+  }
+  if (!pass) return;
+  alinez.setConfig({ id: saved.id }, pass);
+  console.log(`[alinez] 設定を復元しました: ${saved.id}`);
+}
+
+async function saveAlinez(cfg, pass) {
+  writeJson(ALINEZ_CONFIG_FILE, { id: cfg.id });
+  const enc = await dpapi('protect', pass);
+  fs.writeFileSync(ALINEZ_SECRET_FILE, enc, 'utf8');
+  alinez.setConfig({ id: cfg.id }, pass);
 }
 
 // ---------- スケジューラ ----------
@@ -107,12 +136,24 @@ async function runMailSync() {
   }
 }
 
+async function runAlinezSync() {
+  if (!alinez.hasConfig()) return;
+  try {
+    const r = await alinez.syncNow();
+    if (r && r.error) console.warn('[alinez] 同期エラー:', r.error);
+  } catch (e) {
+    console.warn('[alinez] 同期エラー:', e.message);
+  }
+}
+
 function startSchedules() {
   setInterval(runImapSync, 60_000);
   setInterval(runTeamsSync, 30_000);
   setInterval(runMailSync, 90_000);
+  setInterval(runAlinezSync, 5 * 60_000);
 
   setTimeout(runImapSync, 1_500);
+  setTimeout(runAlinezSync, 4_000);
   setTimeout(async () => {
     await runTeamsSync();
     await runMailSync();
@@ -141,7 +182,9 @@ function manualRowToThread(m) {
     contentType: m.contentType || '',
     paperSize: m.paperSize || '',
     creator: m.creator || '',
+    other: m.other || '',
     firstInAt: Number(m.firstInAt) || 0,
+    deadlineAt: Number(m.deadlineAt) || 0,
     nyukouAt: Number(m.nyukouAt) || 0,
     orikomiAt: Number(m.orikomiAt) || 0,
     events: [],
@@ -175,6 +218,23 @@ function buildOverview() {
   const imapStatus = imap.getStatus();
   const authState = teams.getAuthState();
 
+  // AlineZ connect「制作発注一覧」の行（読み取り専用で取得したキャッシュから）
+  const alinezThreads = alinez.getThreads();
+  for (const t of alinezThreads) composed.threads.push(t);
+
+  // AlineZ を基本とする（2026-12-17 ユーザー指定）: 同じ案件の Teams/メール行は重複として表示しない。
+  // 照合キーは Teams/メール行の「台帳No+拠点名+／+制作内容」＝AlineZ のタイトル（案件コード＋拠点＋／＋種別＋／＋内容）。
+  // データ・同期はそのまま保持し、表示だけ AlineZ 行に寄せる。AlineZ に無い案件と手動行は残す。
+  const normAlzKey = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const alzTitleKeys = new Set(alinezThreads.map((t) => normAlzKey(t.title)).filter(Boolean));
+  if (alzTitleKeys.size) {
+    composed.threads = composed.threads.filter((t) => {
+      if (t.source === 'alinez' || t.source === 'manual') return true;
+      const key = normAlzKey(`${t.ledgerNo || ''}${t.storeName || ''}／${t.contentType || ''}`);
+      return !alzTitleKeys.has(key);
+    });
+  }
+
   // 削除した行：同じ案件に新しいメールが来るまで非表示（来たら再表示）
   let hiddenChanged = false;
   composed.threads = composed.threads.filter((t) => {
@@ -206,8 +266,15 @@ function buildOverview() {
     if (!raw) continue;
     const st = typeof raw === 'string' ? { v: raw, at: 0 } : raw;
     if (!st.v) { delete ledgerStates[t.id]; ledgerChanged = true; continue; }
+    // Teamsは6状態のみ受け付ける（旧ステータスの残骸は掃除）。手動変更は新着が来るまで有効。
+    if (t.source === 'teams' && !LEDGER_STATES.has(st.v)) {
+      delete ledgerStates[t.id];
+      ledgerChanged = true;
+      continue;
+    }
     const base = ledgerBaseOf(st.v);
-    if (t.lastAt > (st.at || 0) || (t.category && base !== ledgerBaseOf(t.category))) {
+    const baseMismatch = t.source !== 'teams' && t.category && base !== ledgerBaseOf(t.category);
+    if (t.lastAt > (st.at || 0) || baseMismatch) {
       delete ledgerStates[t.id];
       ledgerChanged = true;
       continue;
@@ -219,7 +286,8 @@ function buildOverview() {
   const syncTimes = [
     imapStatus.lastSync,
     teams.teamsSyncState.lastSync,
-    teams.mailSyncState.lastSync
+    teams.mailSyncState.lastSync,
+    alinez.getStatus().lastSync
   ].filter(Boolean);
 
   return {
@@ -237,24 +305,289 @@ function buildOverview() {
         error: authState.error
       },
       teams: { lastSync: teams.teamsSyncState.lastSync, error: teams.teamsSyncState.error, running: teams.teamsSyncState.running },
-      mail: { lastSync: teams.mailSyncState.lastSync, error: teams.mailSyncState.error, running: teams.mailSyncState.running }
+      mail: { lastSync: teams.mailSyncState.lastSync, error: teams.mailSyncState.error, running: teams.mailSyncState.running },
+      alinez: alinez.getStatus()
     }
   };
 }
 
+// ---------- ログイン（ID・パスワード） ----------
+
+const AUTH_FILE = path.join(DATA_DIR, 'auth.json');
+const SESSION_COOKIE = 'cg_session';
+const SESSION_TTL_MS = 7 * 864e5;
+let authCache = { mtimeMs: -1, data: null };
+
+function getAuth() {
+  try {
+    const st = fs.statSync(AUTH_FILE);
+    if (st.mtimeMs !== authCache.mtimeMs) {
+      authCache = { mtimeMs: st.mtimeMs, data: JSON.parse(fs.readFileSync(AUTH_FILE, 'utf8')) };
+    }
+  } catch {
+    authCache = { mtimeMs: -1, data: null };
+  }
+  return authCache.data;
+}
+
+const sha256buf = (s) => crypto.createHash('sha256').update(String(s)).digest();
+
+function verifyCredentials(id, password) {
+  const a = getAuth();
+  if (!a || !a.id || !a.salt || !a.hash) return false;
+  const idOk = crypto.timingSafeEqual(sha256buf(id), sha256buf(a.id));
+  let passOk = false;
+  try {
+    const got = crypto.scryptSync(String(password), Buffer.from(a.salt, 'hex'), 32);
+    const want = Buffer.from(a.hash, 'hex');
+    passOk = got.length === want.length && crypto.timingSafeEqual(got, want);
+  } catch { passOk = false; }
+  return idOk && passOk;
+}
+
+function signSession(expS, nonce, secret) {
+  return crypto.createHmac('sha256', Buffer.from(secret, 'hex')).update(`${expS}.${nonce}`).digest('base64url');
+}
+
+function createSessionToken() {
+  const a = getAuth();
+  const expS = String(Date.now() + SESSION_TTL_MS);
+  const nonce = crypto.randomBytes(12).toString('base64url');
+  return `${expS}.${nonce}.${signSession(expS, nonce, a.secret)}`;
+}
+
+function parseCookies(req) {
+  const out = {};
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+function isAuthed(req) {
+  const a = getAuth();
+  if (!a || !a.secret) return false;
+  const tok = parseCookies(req)[SESSION_COOKIE];
+  if (!tok) return false;
+  const parts = tok.split('.');
+  if (parts.length !== 3) return false;
+  const [expS, nonce, sig] = parts;
+  const exp = Number(expS);
+  if (!Number.isFinite(exp) || exp < Date.now()) return false;
+  const want = Buffer.from(signSession(expS, nonce, a.secret));
+  const got = Buffer.from(sig);
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+
+function isHttpsReq(req) {
+  return String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+}
+
+function sessionCookie(req, value, maxAgeSec) {
+  const attrs = [`${SESSION_COOKIE}=${value}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${maxAgeSec}`];
+  if (isHttpsReq(req)) attrs.push('Secure');
+  return attrs.join('; ');
+}
+
+const loginFails = new Map(); // ip -> { count, resetAt }
+const LOGIN_WINDOW_MS = 10 * 60_000;
+const LOGIN_MAX_FAILS = 8;
+
+function clientIp(req) {
+  return String(
+    req.headers['cf-connecting-ip'] ||
+    String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
+    req.socket.remoteAddress || 'unknown'
+  );
+}
+
+function loginBlockMinutes(ip) {
+  const r = loginFails.get(ip);
+  if (!r) return 0;
+  if (r.resetAt <= Date.now()) { loginFails.delete(ip); return 0; }
+  return r.count >= LOGIN_MAX_FAILS ? Math.max(1, Math.ceil((r.resetAt - Date.now()) / 60_000)) : 0;
+}
+
+function readRawBody(req, limit = 100_000) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { reject(new Error('リクエストが大きすぎます')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function sanitizeNext(next) {
+  const s = String(next || '');
+  if (s.startsWith('/') && !s.startsWith('//') && !s.includes('\\')) return s;
+  return '/';
+}
+
+function loginPage({ error = '', id = '', next = '/', info = '' } = {}) {
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  return `<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>ログイン｜ジョイパック制作台帳</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f2f4f7;
+  font-family:"Meiryo UI","Meiryo","Yu Gothic UI",system-ui,sans-serif;font-size:13px;color:#1f1f1f}
+.card{width:min(360px,calc(100vw - 32px));background:#fff;border:1px solid #cfd4da;border-radius:8px;
+  box-shadow:0 6px 24px rgba(0,0,0,.08);padding:26px 24px 22px}
+h1{font-size:16px;margin:0 0 4px;letter-spacing:.02em}
+.sub{font-size:11px;color:#6b7280;margin:0 0 18px}
+label{display:block;font-size:12px;color:#374151;margin:12px 0 4px}
+input[type=text],input[type=password]{width:100%;height:34px;padding:0 10px;font:inherit;font-size:13px;
+  border:1px solid #b8bec7;border-radius:4px;background:#fff}
+input:focus{outline:2px solid #cfe3ff;border-color:#5b93e0}
+button{width:100%;height:36px;margin-top:20px;font:inherit;font-size:13px;font-weight:700;color:#fff;
+  background:#1f6fd6;border:0;border-radius:4px;cursor:pointer}
+button:hover{filter:brightness(1.07)}
+button:disabled{background:#9db4d3;cursor:default}
+.err{margin:0 0 12px;padding:8px 10px;background:#fdecec;border:1px solid #f2b8b5;border-radius:4px;color:#a12020;font-size:12px;line-height:1.5}
+.info{margin:0 0 12px;padding:8px 10px;background:#eef5ff;border:1px solid #bcd3f5;border-radius:4px;color:#1d4f9a;font-size:12px;line-height:1.5}
+.foot{margin-top:16px;font-size:10.5px;color:#9aa0a8;text-align:center}
+</style></head>
+<body>
+<form class="card" method="post" action="/login" autocomplete="on">
+  <h1>ジョイパック制作台帳</h1>
+  <p class="sub">IDとパスワードを入力してください</p>
+  ${error ? `<div class="err">${esc(error)}</div>` : ''}
+  ${info ? `<div class="info">${esc(info)}</div>` : ''}
+  <label for="loginId">ID</label>
+  <input id="loginId" name="id" type="text" value="${esc(id)}" autocomplete="username" autocapitalize="off" spellcheck="false" required autofocus>
+  <label for="loginPass">パスワード</label>
+  <input id="loginPass" name="password" type="password" autocomplete="current-password" required>
+  <input type="hidden" name="next" value="${esc(next)}">
+  <button type="submit">ログイン</button>
+  <div class="foot">関係者専用｜ID・パスワードは外部に共有しないでください</div>
+</form>
+</body></html>`;
+}
+
+async function handleLogin(req, res, url) {
+  const a = getAuth();
+  const next0 = sanitizeNext(url.searchParams.get('next'));
+
+  if (req.method === 'GET') {
+    if (isAuthed(req)) {
+      res.writeHead(302, { Location: next0, 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+    if (!a) {
+      sendHtml(res, 503, loginPage({ error: 'ログインが未設定です。サーバー側で scripts/set-login.mjs を実行してIDとパスワードを登録してください。' }));
+      return;
+    }
+    sendHtml(res, 200, loginPage({ next: next0 }));
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    res.writeHead(405, { Allow: 'GET, POST', 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Method Not Allowed');
+    return;
+  }
+
+  let form;
+  try {
+    form = new URLSearchParams(await readRawBody(req));
+  } catch {
+    sendHtml(res, 400, loginPage({ error: '入力を受け取れませんでした。', next: next0 }));
+    return;
+  }
+  const id = form.get('id') || '';
+  const password = form.get('password') || '';
+  const next = sanitizeNext(form.get('next') || next0);
+
+  if (!a) {
+    sendHtml(res, 503, loginPage({ error: 'ログインが未設定です。サーバー側で scripts/set-login.mjs を実行してIDとパスワードを登録してください。', id, next }));
+    return;
+  }
+
+  const ip = clientIp(req);
+  const blockedMin = loginBlockMinutes(ip);
+  if (blockedMin > 0) {
+    sendHtml(res, 429, loginPage({ error: `ログインの失敗が続いたため一時的に制限しています。約${blockedMin}分後にもう一度お試しください。`, id, next }));
+    return;
+  }
+
+  if (!verifyCredentials(id, password)) {
+    const cur = loginFails.get(ip);
+    const now = Date.now();
+    if (!cur || cur.resetAt <= now) loginFails.set(ip, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+    else cur.count++;
+    if (loginFails.size > 500) {
+      for (const [k, v] of loginFails) if (v.resetAt <= now) loginFails.delete(k);
+    }
+    sendHtml(res, 401, loginPage({ error: 'IDまたはパスワードが正しくありません。', id, next }));
+    return;
+  }
+
+  loginFails.delete(ip);
+  res.writeHead(303, {
+    Location: next,
+    'Set-Cookie': sessionCookie(req, createSessionToken(), Math.floor(SESSION_TTL_MS / 1000)),
+    'Cache-Control': 'no-store'
+  });
+  res.end();
+}
+
 // ---------- HTTP ヘルパ ----------
+
+function acceptsGzip(res) {
+  return /\bgzip\b/.test(String(res.req?.headers?.['accept-encoding'] || ''));
+}
+
+// UI は events を使わないので一覧レスポンスからは省く（約300KB削減）
+function publicOverview() {
+  const ov = buildOverview();
+  return { ...ov, threads: (ov.threads || []).map((t) => { const c = { ...t }; delete c.events; return c; }) };
+}
 
 function json(res, statusCode, data) {
   const body = JSON.stringify(data);
-  res.writeHead(statusCode, {
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'Content-Length': Buffer.byteLength(body)
-  });
+    'Cache-Control': 'no-store'
+  };
+  if (body.length > 1024 && acceptsGzip(res)) {
+    const gz = zlib.gzipSync(body, { level: 6 });
+    headers['Content-Encoding'] = 'gzip';
+    headers['Vary'] = 'Accept-Encoding';
+    headers['Content-Length'] = gz.length;
+    res.writeHead(statusCode, headers);
+    res.end(gz);
+    return;
+  }
+  headers['Content-Length'] = Buffer.byteLength(body);
+  res.writeHead(statusCode, headers);
   res.end(body);
 }
 
 function sendHtml(res, statusCode, html) {
+  if (html.length > 1024 && acceptsGzip(res)) {
+    const gz = zlib.gzipSync(Buffer.from(html, 'utf8'), { level: 6 });
+    res.writeHead(statusCode, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Encoding': 'gzip',
+      'Vary': 'Accept-Encoding',
+      'Content-Length': gz.length
+    });
+    res.end(gz);
+    return;
+  }
   res.writeHead(statusCode, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store'
@@ -321,9 +654,24 @@ function serveStatic(req, res, urlPath) {
       res.end('Not found');
       return;
     }
+    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const isText = /^(text\/|application\/json)/.test(type);
+    if (isText && data.length > 1024 && acceptsGzip(res)) {
+      const gz = zlib.gzipSync(data, { level: 6 });
+      res.writeHead(200, {
+        'Content-Type': type,
+        'Cache-Control': 'no-store',
+        'Content-Encoding': 'gzip',
+        'Vary': 'Accept-Encoding',
+        'Content-Length': gz.length
+      });
+      res.end(gz);
+      return;
+    }
     res.writeHead(200, {
-      'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
-      'Cache-Control': 'no-store'
+      'Content-Type': type,
+      'Cache-Control': 'no-store',
+      'Content-Length': data.length
     });
     res.end(data);
   });
@@ -331,10 +679,58 @@ function serveStatic(req, res, urlPath) {
 
 // ---------- API ----------
 
-async function handleApi(req, res, pathname) {
+async function handleApi(req, res, pathname, searchParams) {
   if (req.method === 'GET' && pathname === '/api/overview') {
-    lastOverview = buildOverview();
+    lastOverview = publicOverview();
     return json(res, 200, lastOverview);
+  }
+
+  // 指定期間（from〜to、両端含む・依頼日 firstInAt 基準）の台帳をExcelでダウンロード
+  if (req.method === 'GET' && pathname === '/api/ledger-xlsx') {
+    const parseDay = (s) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+      if (!m) return null;
+      const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      if (d.getFullYear() !== Number(m[1]) || d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return null;
+      return d;
+    };
+    const dFrom = parseDay(searchParams?.get('from'));
+    const dTo = parseDay(searchParams?.get('to'));
+    if (!dFrom || !dTo) return json(res, 400, { error: '開始日と終了日を指定してください' });
+    if (dFrom.getTime() > dTo.getTime()) return json(res, 400, { error: '開始日は終了日以前にしてください' });
+    if (dTo.getTime() - dFrom.getTime() > 366 * 864e5) return json(res, 400, { error: '期間は1年以内で指定してください' });
+    const startMs = dFrom.getTime();
+    const endMs = new Date(dTo.getFullYear(), dTo.getMonth(), dTo.getDate() + 1).getTime();
+
+    const ov = buildOverview();
+    const items = ledgerItemsForRange(ov.threads, startMs, endMs);
+
+    const sameMonth = dFrom.getFullYear() === dTo.getFullYear() && dFrom.getMonth() === dTo.getMonth();
+    const lastDay = new Date(dFrom.getFullYear(), dFrom.getMonth() + 1, 0).getDate();
+    const ymd = (d) => `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+    let fileName, sheetName;
+    if (sameMonth && dFrom.getDate() === 1 && dTo.getDate() === lastDay) {
+      fileName = `ジョイパック${dFrom.getFullYear()}年${dFrom.getMonth() + 1}月台帳.xlsx`;
+      sheetName = `ジョイパック${dFrom.getFullYear()}年${dFrom.getMonth() + 1}月`;
+    } else if (sameMonth && dFrom.getTime() === dTo.getTime()) {
+      fileName = `ジョイパック${ymd(dFrom)}台帳.xlsx`;
+      sheetName = `ジョイパック${dFrom.getMonth() + 1}/${dFrom.getDate()}`;
+    } else if (sameMonth) {
+      fileName = `ジョイパック${dFrom.getFullYear()}年${dFrom.getMonth() + 1}月${dFrom.getDate()}日〜${dTo.getDate()}日台帳.xlsx`;
+      sheetName = `ジョイパック${dFrom.getMonth() + 1}/${dFrom.getDate()}〜${dTo.getMonth() + 1}/${dTo.getDate()}`;
+    } else {
+      fileName = `ジョイパック${ymd(dFrom)}〜${ymd(dTo)}台帳.xlsx`;
+      sheetName = `ジョイパック${dFrom.getMonth() + 1}/${dFrom.getDate()}〜${dTo.getMonth() + 1}/${dTo.getDate()}`;
+    }
+    const buf = buildLedgerXlsx(items, sheetName);
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="joypack-ledger.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      'Cache-Control': 'no-store',
+      'Content-Length': buf.length
+    });
+    res.end(buf);
+    return;
   }
 
   if (req.method === 'POST' && pathname === '/api/done') {
@@ -365,8 +761,55 @@ async function handleApi(req, res, pathname) {
         connected: teams.getAuthState().connected,
         account: teams.getAuthState().account,
         error: teams.getAuthState().error
-      }
+      },
+      alinez: (() => {
+        const st = alinez.getStatus();
+        return {
+          id: st.id,
+          configured: st.configured,
+          running: st.running,
+          lastSync: st.lastSync,
+          error: st.error,
+          total: st.total,
+          listed: alinez.getThreads().length
+        };
+      })()
     });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/alinez') {
+    const body = await readBody(req);
+    const id = String(body.id || '').trim();
+    let pass = typeof body.password === 'string' ? body.password : '';
+    if (!id) return json(res, 400, { error: 'ログインIDを入力してください' });
+    if (!pass) {
+      const cur = alinez.getStatus();
+      if (cur.configured && cur.id === id) {
+        // 保存済みパスワードをそのまま使う（IDも同じ場合）
+        const enc = fs.existsSync(ALINEZ_SECRET_FILE) ? fs.readFileSync(ALINEZ_SECRET_FILE, 'utf8').trim() : '';
+        try { pass = enc ? await dpapi('unprotect', enc) : ''; } catch { pass = ''; }
+      }
+      if (!pass) return json(res, 400, { error: 'パスワードを入力してください' });
+    }
+    try {
+      const r = await alinez.verifyLogin(id, pass);
+      await saveAlinez({ id }, pass);
+      runAlinezSync();
+      return json(res, 200, { ok: true, total: r.total });
+    } catch (e) {
+      return json(res, 400, { error: String(e?.message || e) });
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/alinez/disconnect') {
+    try {
+      fs.rmSync(ALINEZ_SECRET_FILE, { force: true });
+      fs.rmSync(ALINEZ_CONFIG_FILE, { force: true });
+      alinez.clearConfig();
+      return json(res, 200, { ok: true });
+    } catch (e) {
+      return json(res, 500, { error: String(e.message || e) });
+    }
   }
 
   if (req.method === 'POST' && pathname === '/api/imap') {
@@ -468,7 +911,7 @@ async function handleApi(req, res, pathname) {
       const field = String(body.field || '');
       if (!id) return json(res, 400, { error: 'idが必要です' });
       if (!LEDGER_FIELD_NAMES.includes(field)) return json(res, 400, { error: '不正な項目です' });
-      const isDateField = field === 'firstInAt' || field === 'nyukouAt' || field === 'orikomiAt';
+      const isDateField = field === 'firstInAt' || field === 'deadlineAt' || field === 'nyukouAt' || field === 'orikomiAt';
       const isEmpty = body.value === '' || body.value == null;
 
       // 手動で追加した行は manual-rows.json の値を直接書き換える
@@ -516,6 +959,7 @@ async function handleApi(req, res, pathname) {
       createdAt: now,
       ledgerNo: '',
       firstInAt: 0,
+      deadlineAt: 0,
       nyukouAt: 0,
       orikomiAt: 0,
       callback: '',
@@ -524,7 +968,8 @@ async function handleApi(req, res, pathname) {
       counterpart: '',
       contentType: '',
       paperSize: '',
-      creator: ''
+      creator: '',
+      other: ''
     };
     manualRows.push(row);
     writeJson(MANUAL_ROWS_FILE, manualRows);
@@ -561,9 +1006,10 @@ async function handleApi(req, res, pathname) {
     await Promise.allSettled([
       runImapSync().then(() => { results.imap = imap.getStatus(); }),
       runTeamsSync().then(() => { results.teams = teams.teamsSyncState; }),
-      runMailSync().then(() => { results.mail = teams.mailSyncState; })
+      runMailSync().then(() => { results.mail = teams.mailSyncState; }),
+      runAlinezSync().then(() => { results.alinez = alinez.getStatus(); })
     ]);
-    return json(res, 200, { ok: true, results, overview: buildOverview() });
+    return json(res, 200, { ok: true, results, overview: publicOverview() });
   }
 
   return json(res, 404, { error: 'APIが見つかりません' });
@@ -574,6 +1020,32 @@ async function handleApi(req, res, pathname) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, URL_BASE);
   try {
+    if (url.pathname === '/login') {
+      await handleLogin(req, res, url);
+      return;
+    }
+    if (url.pathname === '/logout') {
+      res.writeHead(303, {
+        Location: '/login',
+        'Set-Cookie': sessionCookie(req, '', 0),
+        'Cache-Control': 'no-store'
+      });
+      res.end();
+      return;
+    }
+    if (!isAuthed(req)) {
+      if (url.pathname.startsWith('/api/')) {
+        json(res, 401, { error: 'ログインが必要です' });
+        return;
+      }
+      const next = url.pathname + (url.search || '');
+      res.writeHead(302, {
+        Location: `/login?next=${encodeURIComponent(next)}`,
+        'Cache-Control': 'no-store'
+      });
+      res.end();
+      return;
+    }
     if (url.pathname === '/auth/start') {
       try {
         const { url: authUrl } = await teams.beginBrowserAuth();
@@ -607,7 +1079,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (url.pathname.startsWith('/api/')) {
-      await handleApi(req, res, url.pathname);
+      await handleApi(req, res, url.pathname, url.searchParams);
       return;
     }
     serveStatic(req, res, url.pathname);
@@ -636,6 +1108,7 @@ server.on('error', (e) => {
 });
 
 await restoreImap();
+await restoreAlinez();
 await teams.initTeams();
 
 server.listen(PORT, HOST, () => {
@@ -645,6 +1118,7 @@ server.listen(PORT, HOST, () => {
   console.log('');
   console.log(`  IMAP : ${imap.getStatus().configured ? imap.getStatus().account : '未設定（画面の設定から登録）'}`);
   console.log(`  Teams: ${teams.getAuthState().connected ? (teams.getAuthState().account?.name || '接続済み') : '未接続（画面の「Teams接続」から）'}`);
+  console.log(`  AlineZ connect: ${alinez.getStatus().configured ? alinez.getStatus().id : '未設定（画面の設定から登録）'}`);
   console.log('');
   startSchedules();
   if (process.argv.includes('--open')) openBrowser();
