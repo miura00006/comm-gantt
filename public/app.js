@@ -385,46 +385,6 @@ $('#btnXlsx').addEventListener('click', () => {
   a.remove();
 });
 
-const btnPdf = $('#btnPdf');
-if (btnPdf) {
-  btnPdf.addEventListener('click', async () => {
-    const from = $('#dlFrom').value;
-    const to = $('#dlTo').value;
-    if (!from || !to) { alert('開始日と終了日を指定してください。'); return; }
-    if (from > to) { alert('開始日は終了日以前にしてください。'); return; }
-    btnPdf.disabled = true;
-    const label = btnPdf.textContent;
-    btnPdf.textContent = 'PDF作成中…';
-    try {
-      const res = await fetch(`/api/ledger-pdf?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
-      const ct = res.headers.get('content-type') || '';
-      if (!res.ok || !ct.includes('pdf')) {
-        let err = `HTTP ${res.status}`;
-        try { const j = await res.json(); if (j?.error) err = j.error; } catch {}
-        throw new Error(err);
-      }
-      const blob = await res.blob();
-      const disp = res.headers.get('content-disposition') || '';
-      const m = /filename\*=UTF-8''([^;]+)/i.exec(disp);
-      const name = m ? decodeURIComponent(m[1]) : `ジョイパック台帳_${from}_${to}.pdf`;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-      toast('PDFをダウンロードしました');
-    } catch (e) {
-      toast(`PDF作成に失敗しました：${e.message}`, true);
-    } finally {
-      btnPdf.disabled = false;
-      btnPdf.textContent = label;
-    }
-  });
-}
-
 $('#tbody').addEventListener('click', async (ev) => {
   // 行の削除（右端の×）
   const del = ev.target.closest('.rowdel');

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ジョイパック制作台帳</title>
-<link rel="stylesheet" href="styles.css?v=20261218a">
+<link rel="stylesheet" href="styles.css?v=20261217d">
 </head>
 <body>
 <div class="app">
@@ -27,12 +27,11 @@
       <button class="fbtn" id="btnWorkCheck" aria-pressed="false" title="オンにすると「入稿送信済み」の行を非表示にします（もう一度押すと全行表示）">業務確認</button>
       <button class="fbtn" id="btnWorkType" title="クリックで状態を切り替え：全件 → 新規依頼 → 新規送信済み → 修正依頼 → 修正送信済み → 入稿依頼 → 入稿送信済み → 全件">業務内容</button>
       <span class="fsep"></span>
-      <div class="dlrange" title="依頼日がこの期間の行をExcel(.xlsx)／PDFでダウンロード">
+      <div class="dlrange" title="依頼日がこの期間の行をExcel(.xlsx)でダウンロード">
         <input type="date" id="dlFrom" class="dlinput" aria-label="開始日">
         <span class="dltilde">～</span>
         <input type="date" id="dlTo" class="dlinput" aria-label="終了日">
         <button class="fbtn" id="btnXlsx" title="指定した期間（依頼日基準・両端含む）の台帳をExcelでダウンロード">Excelダウンロード</button>
-        <button class="fbtn" id="btnPdf" title="指定した期間（依頼日基準・両端含む）の台帳をPDFでダウンロード（A4横向き）">PDFダウンロード</button>
       </div>
     </div>
   </div>
@@ -129,6 +128,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=20261218a"></script>
+<script src="app.js?v=20261217d"></script>
 </body>
 </html>

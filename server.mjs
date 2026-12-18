@@ -14,7 +14,6 @@ import * as teams from './lib/teams.mjs';
 import * as alinez from './lib/alinez.mjs';
 import { composeThreads } from './lib/compose.mjs';
 import { buildLedgerXlsx, ledgerItemsForRange } from './lib/ledger-xlsx.mjs';
-import { buildLedgerPdf } from './lib/ledger-pdf.mjs';
 
 ensureDataDir();
 
@@ -686,8 +685,8 @@ async function handleApi(req, res, pathname, searchParams) {
     return json(res, 200, lastOverview);
   }
 
-  // 指定期間（from〜to、両端含む・依頼日 firstInAt 基準）の台帳をExcel / PDFでダウンロード
-  if (req.method === 'GET' && (pathname === '/api/ledger-xlsx' || pathname === '/api/ledger-pdf')) {
+  // 指定期間（from〜to、両端含む・依頼日 firstInAt 基準）の台帳をExcelでダウンロード
+  if (req.method === 'GET' && pathname === '/api/ledger-xlsx') {
     const parseDay = (s) => {
       const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
       if (!m) return null;
@@ -709,45 +708,21 @@ async function handleApi(req, res, pathname, searchParams) {
     const sameMonth = dFrom.getFullYear() === dTo.getFullYear() && dFrom.getMonth() === dTo.getMonth();
     const lastDay = new Date(dFrom.getFullYear(), dFrom.getMonth() + 1, 0).getDate();
     const ymd = (d) => `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
-    let fileBase, sheetName;
+    let fileName, sheetName;
     if (sameMonth && dFrom.getDate() === 1 && dTo.getDate() === lastDay) {
-      fileBase = `ジョイパック${dFrom.getFullYear()}年${dFrom.getMonth() + 1}月台帳`;
+      fileName = `ジョイパック${dFrom.getFullYear()}年${dFrom.getMonth() + 1}月台帳.xlsx`;
       sheetName = `ジョイパック${dFrom.getFullYear()}年${dFrom.getMonth() + 1}月`;
     } else if (sameMonth && dFrom.getTime() === dTo.getTime()) {
-      fileBase = `ジョイパック${ymd(dFrom)}台帳`;
+      fileName = `ジョイパック${ymd(dFrom)}台帳.xlsx`;
       sheetName = `ジョイパック${dFrom.getMonth() + 1}/${dFrom.getDate()}`;
     } else if (sameMonth) {
-      fileBase = `ジョイパック${dFrom.getFullYear()}年${dFrom.getMonth() + 1}月${dFrom.getDate()}日〜${dTo.getDate()}日台帳`;
+      fileName = `ジョイパック${dFrom.getFullYear()}年${dFrom.getMonth() + 1}月${dFrom.getDate()}日〜${dTo.getDate()}日台帳.xlsx`;
       sheetName = `ジョイパック${dFrom.getMonth() + 1}/${dFrom.getDate()}〜${dTo.getMonth() + 1}/${dTo.getDate()}`;
     } else {
-      fileBase = `ジョイパック${ymd(dFrom)}〜${ymd(dTo)}台帳`;
+      fileName = `ジョイパック${ymd(dFrom)}〜${ymd(dTo)}台帳.xlsx`;
       sheetName = `ジョイパック${dFrom.getMonth() + 1}/${dFrom.getDate()}〜${dTo.getMonth() + 1}/${dTo.getDate()}`;
     }
-
-    if (pathname === '/api/ledger-pdf') {
-      const fmtDT = (d) => `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      let buf;
-      try {
-        buf = await buildLedgerPdf(items, {
-          title: 'ジョイパック制作台帳',
-          period: `${ymd(dFrom)}〜${ymd(dTo)}`,
-          printedAt: fmtDT(new Date())
-        });
-      } catch (e) {
-        return json(res, 500, { error: String(e?.message || e) });
-      }
-      res.writeHead(200, {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="joypack-ledger.pdf"; filename*=UTF-8''${encodeURIComponent(`${fileBase}.pdf`)}`,
-        'Cache-Control': 'no-store',
-        'Content-Length': buf.length
-      });
-      res.end(buf);
-      return;
-    }
-
     const buf = buildLedgerXlsx(items, sheetName);
-    const fileName = `${fileBase}.xlsx`;
     res.writeHead(200, {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename="joypack-ledger.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
